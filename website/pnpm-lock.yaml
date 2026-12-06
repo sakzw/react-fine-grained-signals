@@ -3283,8 +3283,8 @@ packages:
         optional: true
 
   react-fine-grained-signals@file:vendor/react-fine-grained-signals.tgz:
-    resolution: {integrity: sha512-QrLkMkbMAoNthEkAmrJPBuYa/M2kUEJOOvma7ICJx/uNHt5CGV5KFokBji/BdDcVAIXHOLtRfSOjzRekKZIEqg==, tarball: file:vendor/react-fine-grained-signals.tgz}
-    version: 0.4.0
+    resolution: {integrity: sha512-tPosXZOCBHfUff4GeF9D1aozGZ/d7GegWuBZsJ2lfTBH2b26B+fC+9M8B/QpYNCZER+8ihuq1lBjGERJdKJp4A==, tarball: file:vendor/react-fine-grained-signals.tgz}
+    version: 0.4.1
     engines: {node: '>=22.0.0'}
     peerDependencies:
       react: '>=19.3.0'
@@ -3721,11 +3721,11 @@ packages:
         optional: true
 
   unplugin-react-fine-grained-signals@file:vendor/unplugin-react-fine-grained-signals.tgz:
-    resolution: {integrity: sha512-P1wVBS/JoG1m7sAr1+Ad42P3pAyi+tDhggqM8GXSK0kdu31CRYqPvLdJM+7IxqcmqvAy9+suA/plbuooZGplwg==, tarball: file:vendor/unplugin-react-fine-grained-signals.tgz}
-    version: 0.4.0
+    resolution: {integrity: sha512-SaEAbTdQoMPoOHhCXIjw9UbMW2/ten9vvzlNGHu4EjuW8N2nurH2w4/aK8nIVaIGPcM4Mt6DzXLNlh929r6eew==, tarball: file:vendor/unplugin-react-fine-grained-signals.tgz}
+    version: 0.4.1
     engines: {node: ^22.18.0 || >=24.11.0}
     peerDependencies:
-      react-fine-grained-signals: ^0.4.0
+      react-fine-grained-signals: ^0.4.1
 
   unplugin@2.3.11:
     resolution: {integrity: sha512-5uKD0nqiYVzlmCRs01Fhs2BdkEgBS3SAVP6ndrBsuK42iC2+JHyxM05Rm9G8+5mkmRtzMZGY8Ct5+mliZxU/Ww==}

@@ -37,7 +37,9 @@ differ in where pnpm gets them.
 
 ### Repository development mode (current)
 
-v0.4.0 is not on npm yet, so the site uses the library at the current commit:
+The site uses the library at the current commit, so the pages and live demos
+always match the source they document, and a deploy from a release tag shows
+that release:
 
 ```sh
 node scripts/pack-local-rfsg.mjs  # builds and packs ../ into vendor/*.tgz
@@ -63,13 +65,14 @@ the library source changes, the tarballs' integrity in `pnpm-lock.yaml` changes
 too; run `pnpm install` (not `--frozen-lockfile`) after packing and commit the
 updated lockfile.
 
-### Standalone mode (after v0.4.0 is published)
+### Standalone mode
 
-Switch both packages to registry versions — no other file changes:
+To build the site against a published release instead, switch both packages
+to registry versions — no other file changes:
 
 ```sh
-pnpm add react-fine-grained-signals@^0.4.0
-pnpm add -D unplugin-react-fine-grained-signals@^0.4.0
+pnpm add react-fine-grained-signals@^0.4.1
+pnpm add -D unplugin-react-fine-grained-signals@^0.4.1
 rm -rf vendor
 ```
 

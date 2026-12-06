@@ -44,4 +44,4 @@ lint、fmt:check、typecheck、runtime vitest（`--maxWorkers=2`、46ファイ�
 - release notesの「Changed」に、cleanupが直接`effect()`を作るときの実行順の変化を書いた。`className`の変更は、Activityの復帰と素の`undefined`への切り替えでも属性を消す。
 - 性能: コアのベンチ（`benchmarks/core.mjs`）を、変更前（`26b129d`のcore）と変更後で交互に8ラウンドずつ回した。差はばらつきの範囲内だった（`batch/two-observed-writes`は0.995倍、ばらつきの大きい`computed/create`の0.84倍は変更した経路を通らない）。
 - release notesの「getterの中でsignalに書くとcheckの経路で漏れる」ことは、書き込み先に購読者がいる場合で、変更前のcoreで失敗し、変更後で通ることを確かめた。
-- `website/README.md`の「v0.4.0はまだnpmにない」という記述は古いが、今回は直していない。
+- `website/README.md`の「v0.4.0はまだnpmにない」という古い記述を、今のcommitのライブラリを使う理由（ページとデモが記述対象のソースと一致し、tagからのdeployがそのreleaseを表す）に書き換えた。README の手順どおり、両packageをpackし直して`website/pnpm-lock.yaml`を更新した。packした結果、plugin 0.4.1のpeerは`react-fine-grained-signals: ^0.4.1`になる（`workspace:^`の書き換え）。
