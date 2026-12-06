@@ -1,6 +1,6 @@
 # v0.4.1 ロードマップ
 
-- 状態: **実装済み・未公開**。下記の修正とdocsの追記を`main`に入れた（`5d64fe9`〜`f3eae9d`）。両packageの版を0.4.1にし、`docs/releases/v0.4.1.md`を書いた。publishとtagはまだ。
+- 状態: **2026-12-06にv0.4.1を公開した（npm、tag、GitHub Release、Pages）**。下記の修正とdocsの追記を`main`に入れ（`5d64fe9`〜`f3eae9d`）、両packageの版を0.4.1にして`docs/releases/v0.4.1.md`を書いた（`82494a0`）。
 - 方針: 破壊的変更なし。v0.4.0のリリース前レビュー（[release-review.ja.md](../v0.4.0/release-review.ja.md)）で見送った指摘を片付ける。
 - 判断基準（メンテナと合意、2026-12-06）: サポートしている使い方で結果が黙って間違い、修正が小さいものだけを直す。稀な書き方でしか起きないもの、エラーとして表に出るもの、利用者側で避けられるものは、ドキュメントに書くだけにする。
 
@@ -45,3 +45,11 @@ lint、fmt:check、typecheck、runtime vitest（`--maxWorkers=2`、46ファイ�
 - 性能: コアのベンチ（`benchmarks/core.mjs`）を、変更前（`26b129d`のcore）と変更後で交互に8ラウンドずつ回した。差はばらつきの範囲内だった（`batch/two-observed-writes`は0.995倍、ばらつきの大きい`computed/create`の0.84倍は変更した経路を通らない）。
 - release notesの「getterの中でsignalに書くとcheckの経路で漏れる」ことは、書き込み先に購読者がいる場合で、変更前のcoreで失敗し、変更後で通ることを確かめた。
 - `website/README.md`の「v0.4.0はまだnpmにない」という古い記述を、今のcommitのライブラリを使う理由（ページとデモが記述対象のソースと一致し、tagからのdeployがそのreleaseを表す）に書き換えた。README の手順どおり、両packageをpackし直して`website/pnpm-lock.yaml`を更新した。packした結果、plugin 0.4.1のpeerは`react-fine-grained-signals: ^0.4.1`になる（`workspace:^`の書き換え）。
+
+## v0.4.1の公開（2026-12-06）
+
+- 公開前に両packageをpackし、ファイル数（runtime 49、plugin 20）がv0.4.0と同じこと、`dist/index.d.ts`に`PlainRoot`があること、pluginのpeerが`^0.4.1`であることを確かめた。
+- 両packageはメンテナが手元から`pnpm publish`した（npmが2段階認証を求め、Claude Codeの非対話の端末では通らないため）。runtimeを先に出した。
+- `3ae656e`に`v0.4.1`のtag（v0.4.0と同じlightweight tag）をpushした。`release.yml`がnpmの両版を確かめてGitHub Releaseを作り（Latest、リンクは`blob/v0.4.1/…`）、`Deploy Website`がtagの内容でPagesを更新した（トップページが「v0.4.1」）。どちらも成功した。
+- 空のdirectoryにnpmから両packageの0.4.1とReact 19を入れ、getterでeffectを作るcomputedの2つの購読者が両方とも`[0,1,2]`を受け取ること、`jsx/jsx-runtime`とpluginの`/vite` entryが読み込めることを確かめた。
+- 注意: publish直後は、手元のnpmのcacheが古いpackumentを返して`npm view`が404になった。pluginのtarballはregistryのCDNで約4分間404を返した。どちらも時間が経つと解消した。
