@@ -62,3 +62,13 @@ lint、fmt:check、typecheck、runtime vitest（`--maxWorkers=2`、46ファイ�
 Vite 8.4はWindows用の`napi-windows-process-start-time`をoptionalに使う。install scriptはなく（ビルド済みのbinaryを同梱）、`allowBuilds`への追加は要らない。
 
 ゲート: lint、fmt:check、typecheck（runtime・transform・examples・website）、runtime vitest（46ファイル・982件）、transform（12ファイル・2119件）、build、size（予算内）、consumer、`test:browser`（53件）、website（build、smoke）が通った。CPUの負荷で、runtimeの初回は2ファイルのworkerの起動が失敗したが、その2ファイルを単独で流すと通った。
+
+## tagからのReleaseとPagesの自動化（2026-12-06）
+
+`v*`のtagをpushすると、GitHub ReleaseとPagesのdeployが自動で進むようにした。npm publishは従来どおり手元で行い、そのあとでtagをpushする。
+
+- `release.yml`: `scripts/release.ts check <tag>`で、両packageのversionがtagと一致し、npmにその版があることを確かめる（registryへの反映待ちに最大2分ほどretryする）。なければ失敗し、Releaseは作らない。通れば`scripts/release.ts notes <tag>`で`docs/releases/<tag>.md`の相対リンクを`blob/<tag>/…`に置き換え、`gh release create --verify-tag`で作る。`-`を含むtagはprereleaseにする。
+- `website-deploy.yml`: きっかけに`v*`のtagのpushを足した。手動実行も残している。
+- スクリプトはTypeScriptで書き、Node 26でそのまま実行する。jobでは`pnpm/setup`（`install: false`）でdevEnginesのNodeを入れる。`tsconfig.json`の`include`に`scripts/**/*.ts`を足した。
+- 確認: v0.4.0の本文は手で作ったものと一致し、v0.3.0のリンクは公開済みのReleaseと一致した。versionの食い違いと、npmにない版（公開前のv0.4.0）では失敗した。
+- 残り: `github-pages` environmentはdeployを`main`ブランチにだけ許可しているので、`v*`のtagを許可する規則を足す必要がある（リポジトリ設定）。

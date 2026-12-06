@@ -25,6 +25,7 @@
   },
   "include": [
     "vitest.config.ts",
+    "scripts/**/*.ts",
     "src/**/*.ts",
     "src/**/*.mts",
     "src/**/*.tsx",

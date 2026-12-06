@@ -1,8 +1,12 @@
-# Deploy is deliberately manual. Ordinary pushes and pull requests never
-# publish the website; build and browser verification run in website-ci.yml.
+# Deploy runs on a release tag or by hand. Ordinary pushes and pull requests
+# never publish the website; build and browser verification run in
+# website-ci.yml. The github-pages environment allows main and v* tags.
 name: Deploy Website
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
 
 permissions:
