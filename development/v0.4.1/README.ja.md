@@ -1,6 +1,6 @@
 # v0.4.1 ロードマップ
 
-- 状態: **実装済み・未公開**。下記の修正とdocsの追記を`main`に入れた（`5d64fe9`〜`f3eae9d`）。版の更新、release notes、publishはまだ。
+- 状態: **実装済み・未公開**。下記の修正とdocsの追記を`main`に入れた（`5d64fe9`〜`f3eae9d`）。両packageの版を0.4.1にし、`docs/releases/v0.4.1.md`を書いた。publishとtagはまだ。
 - 方針: 破壊的変更なし。v0.4.0のリリース前レビュー（[release-review.ja.md](../v0.4.0/release-review.ja.md)）で見送った指摘を片付ける。
 - 判断基準（メンテナと合意、2026-12-06）: サポートしている使い方で結果が黙って間違い、修正が小さいものだけを直す。稀な書き方でしか起きないもの、エラーとして表に出るもの、利用者側で避けられるものは、ドキュメントに書くだけにする。
 
@@ -37,3 +37,11 @@ lint、fmt:check、typecheck、runtime vitest（`--maxWorkers=2`、46ファイ�
 独立したレビューを2本受けた（コアとJSXの修正、docsと実装の整合）。指摘はcleanupの経路の漏れと、循環の場合の説明の不足の2件で、どちらも反映した。docsのほかの記述は、テストで確認して正しかった。
 
 2回目のレビュー（差分全体、特に`effect()`の作成時のflushを飛ばす変更）では、変更による不具合はなかった。`flushIndex`はflushの外では必ず0で、飛ばしたflushの仕事は外側のflushのloopが拾う。観測できる違いは、cleanupが直接`effect()`を作ったときに、キューの後ろのeffectより先に自分の本体が走るようになる順序だけで、キューの順に合う。指摘は、getterで書くcomputedをcleanupから読む場合の漏れ（既存、docsに記載）と、docsの句読点の2件。
+
+## 公開の準備
+
+- 両packageを0.4.1にした。pluginのコードは変わらないが、`release.yml`の`check`はtagと同じ版が両方npmにあることを求め、v0.4.0の「両packageを同じ`0.4.x`で使う」とも揃う。
+- release notesの「Changed」に、cleanupが直接`effect()`を作るときの実行順の変化を書いた。`className`の変更は、Activityの復帰と素の`undefined`への切り替えでも属性を消す。
+- 性能: コアのベンチ（`benchmarks/core.mjs`）を、変更前（`26b129d`のcore）と変更後で交互に8ラウンドずつ回した。差はばらつきの範囲内だった（`batch/two-observed-writes`は0.995倍、ばらつきの大きい`computed/create`の0.84倍は変更した経路を通らない）。
+- release notesの「getterの中でsignalに書くとcheckの経路で漏れる」ことは、書き込み先に購読者がいる場合で、変更前のcoreで失敗し、変更後で通ることを確かめた。
+- `website/README.md`の「v0.4.0はまだnpmにない」という記述は古いが、今回は直していない。

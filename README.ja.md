@@ -13,7 +13,7 @@
 v0.3からの移行については[v0.4移行ガイド](./docs/migration/v0.4.ja.md)を参照してください。
 v0.2.1からの移行については[v0.3移行ガイド](./docs/migration/v0.3.ja.md)を参照してください。
 v0.1.1からの移行については[v0.2移行ガイド](./docs/migration/v0.2.ja.md)を参照してください。
-変更内容は[v0.4.0 release notes](./docs/releases/v0.4.0.md)を参照してください。
+変更内容は[v0.4.0 release notes](./docs/releases/v0.4.0.md)を、その後の修正は[v0.4.1 release notes](./docs/releases/v0.4.1.md)を参照してください。
 
 ## インストール
 

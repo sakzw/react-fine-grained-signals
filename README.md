@@ -13,7 +13,7 @@ The documentation site with live examples is built from [`website/`](website), a
 For upgrades from v0.3, see the [v0.4 migration guide](./docs/migration/v0.4.md).
 For earlier upgrades from v0.2.1, see the [v0.3 migration guide](./docs/migration/v0.3.md).
 For earlier upgrades from v0.1.1, see the [v0.2 migration guide](./docs/migration/v0.2.md).
-See the [v0.4.0 release notes](./docs/releases/v0.4.0.md) for what changed.
+See the [v0.4.0 release notes](./docs/releases/v0.4.0.md) for what changed, and the [v0.4.1 release notes](./docs/releases/v0.4.1.md) for the fixes since.
 
 ## Installation
 
