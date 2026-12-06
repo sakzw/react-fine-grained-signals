@@ -10,6 +10,7 @@ export {
   type DeepCollectionSignal,
   type DeepReadonly,
   type DeepSignal,
+  type PlainRoot,
   type ReadonlySignal,
   type Signal,
   type WritableComputedOptions,

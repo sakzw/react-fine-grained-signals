@@ -1,5 +1,5 @@
 import { deepSignal } from "../src/index.js";
-import type { DeepSignal, Signal } from "../src/index.js";
+import type { DeepSignal, PlainRoot, Signal } from "../src/index.js";
 
 type State = {
   user: {
@@ -71,3 +71,14 @@ const nominalBox: NominalBox = nominal.value.box;
 const nominalSignal: Signal<NominalState> = nominal;
 
 void [signalCompatible, deepSignalCompatible, name, firstTupleValue, mutableMap, mutableSet, nominalBox, nominalSignal];
+
+// A generic wrapper passes its argument on as `PlainRoot<T>`; a bare `T`
+// cannot be proven to exclude a Map or Set root.
+function wrapDeepSignal<T extends object>(initialValue: PlainRoot<T>): DeepSignal<T> {
+  return deepSignal(initialValue);
+}
+wrapDeepSignal({ count: 0 }).value.count satisfies number;
+// @ts-expect-error A Map root belongs in deepCollectionSignal.
+wrapDeepSignal(new Map<string, number>());
+// @ts-expect-error A bare generic `T` may be a collection.
+export const unprovenWrapper = <T extends object>(initialValue: T) => deepSignal(initialValue);
