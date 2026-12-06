@@ -93,6 +93,63 @@ describe("effect lifecycle", () => {
     expect(notify).toHaveBeenCalledTimes(2);
     unsubscribe?.();
   });
+  it("notifies every subscriber of a computed whose getter creates an effect", () => {
+    // Checking the first subscriber re-runs the getter; the effect it creates
+    // used to start a nested flush that consumed the second subscriber.
+    const source = signal(0);
+    const derived = computed(() => {
+      const value = source.value;
+      effect(() => {});
+      return value;
+    });
+    const first: number[] = [];
+    const second: number[] = [];
+    const disposeFirst = effect(() => {
+      first.push(derived.value);
+    });
+    const disposeSecond = effect(() => {
+      second.push(derived.value);
+    });
+
+    source.value = 1;
+    source.value = 2;
+    expect(first).toEqual([0, 1, 2]);
+    expect(second).toEqual([0, 1, 2]);
+    disposeFirst();
+    disposeSecond();
+  });
+
+  it("notifies the queued effects when a cleanup reads a computed whose getter creates an effect", () => {
+    // The cleanup runs before the effect body, outside any run; refreshing the
+    // computed there creates an effect, which must not start a nested flush.
+    const source = signal(0);
+    const derived = computed(() => {
+      const value = source.value;
+      effect(() => {});
+      return value;
+    });
+    const disposeReader = effect(() => {
+      void source.value;
+      return () => {
+        void derived.value;
+      };
+    });
+    const second: number[] = [];
+    const third: number[] = [];
+    const disposeSecond = effect(() => {
+      second.push(derived.value);
+    });
+    const disposeThird = effect(() => {
+      third.push(derived.value);
+    });
+
+    source.value = 1;
+    expect(second).toEqual([0, 1]);
+    expect(third).toEqual([0, 1]);
+    disposeReader();
+    disposeSecond();
+    disposeThird();
+  });
 });
 
 describe("local readable subscription", () => {

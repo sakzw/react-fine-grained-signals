@@ -515,10 +515,20 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
 
   function runEffect(effect: RuntimeEffect): void {
     const flags = effect.flags;
-    if (
-      flags & Dirty ||
-      (flags & Pending && effect.deps !== undefined && checkDirty(effect.deps, effect as unknown as ReactiveNode))
-    ) {
+    let dirty = flags & Dirty;
+    if (!dirty && flags & Pending && effect.deps !== undefined) {
+      // `checkDirty` can re-run a computed getter. An `effect()` created there
+      // must not start a nested flush: it would run the effects still queued
+      // behind this one against the half-checked computed and drop their
+      // `Pending`, so they would miss this write.
+      batchDepth += 1;
+      try {
+        dirty = +checkDirty(effect.deps, effect as unknown as ReactiveNode);
+      } finally {
+        batchDepth -= 1;
+      }
+    }
+    if (dirty) {
       if (flags & HasChildEffect) disposeChildEffects(effect);
       if (effect.cleanup !== undefined) {
         try {
@@ -662,8 +672,10 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
     }
     if (!runDepth && !batchDepth) {
       // Library-internal subscriptions leave the queue to the flush that is
-      // already due.
-      if (queuedLength && !detached) flush();
+      // already due. Inside a flush (an effect's cleanup refreshing a computed
+      // whose getter creates an effect), the running flush drains the queue: a
+      // nested one would run the queued effects against a half-updated graph.
+      if (queuedLength && !detached && !flushIndex) flush();
     }
     return dispose;
   }
