@@ -3299,18 +3299,16 @@ function isMatchCollectedBySwitch(
       if (!name.isJSXIdentifier() && !name.isJSXMemberExpression()) return false;
       if (signalControlFlowTagName(name, importSource) === "Switch") return true;
       if (!isReactFragmentTag(name, reactImportSource)) return false;
-    } else if (
-      !(
-        parent.isJSXFragment() ||
-        parent.isJSXExpressionContainer() ||
-        parent.isArrayExpression() ||
-        (parent.isSpreadElement() && parent.parentPath.isArrayExpression()) ||
-        parent.isParenthesizedExpression() ||
-        (isTransparentWrapper(parent.node) && parent.node.expression === child.node) ||
-        (parent.isConditionalExpression() && parent.node.test !== child.node) ||
-        (parent.isLogicalExpression() && (parent.node.right === child.node || parent.node.operator !== "&&"))
-      )
-    ) {
+    } else if (!(
+      parent.isJSXFragment() ||
+      parent.isJSXExpressionContainer() ||
+      parent.isArrayExpression() ||
+      (parent.isSpreadElement() && parent.parentPath.isArrayExpression()) ||
+      parent.isParenthesizedExpression() ||
+      (isTransparentWrapper(parent.node) && parent.node.expression === child.node) ||
+      (parent.isConditionalExpression() && parent.node.test !== child.node) ||
+      (parent.isLogicalExpression() && (parent.node.right === child.node || parent.node.operator !== "&&"))
+    )) {
       return false;
     }
     child = parent;

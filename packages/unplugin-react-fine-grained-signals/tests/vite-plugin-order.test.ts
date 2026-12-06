@@ -331,8 +331,8 @@ describe("Vite plugin order against a pre-enforced React Compiler step", () => {
         const clientChunk = chunks.find((chunk) => chunk.name === "client");
         expect(serverChunk?.code).not.toContain("useSignalCapture");
         expect(clientChunk?.code).toContain("useSignalCapture");
-        expect(serverChunk?.map?.sources.some((source) => source.endsWith(basename(serverEntry)))).toBe(true);
-        expect(clientChunk?.map?.sources.some((source) => source.endsWith(basename(clientEntry)))).toBe(true);
+        expect(serverChunk?.map?.sources.some((source) => source?.endsWith(basename(serverEntry)))).toBe(true);
+        expect(clientChunk?.map?.sources.some((source) => source?.endsWith(basename(clientEntry)))).toBe(true);
       } finally {
         warnings.mockRestore();
       }

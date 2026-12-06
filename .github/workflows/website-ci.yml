@@ -38,7 +38,7 @@ jobs:
   website:
     runs-on: ubuntu-latest
     container:
-      image: mcr.microsoft.com/playwright:v1.65.1-resolute@sha256:dcf385f7a31aa1cbb0a7a0c97a539142bf70480b661f89f26a774ec1fe2edd1d
+      image: mcr.microsoft.com/playwright:v1.65.2-resolute@sha256:c424a656aef80684464f8cf7d7b44317454ebe9899aeb231fc887767fcb28fab
       options: --user 1001
     timeout-minutes: 20
     steps:
@@ -59,7 +59,7 @@ jobs:
       - uses: pnpm/setup@v3.2.0
         with:
           working-directory: website
-          runtime: node@26.13.1
+          runtime: node@26.14.0
           cache-dependency-path: website/pnpm-lock.yaml
           cache: true
           require-lockfile: true

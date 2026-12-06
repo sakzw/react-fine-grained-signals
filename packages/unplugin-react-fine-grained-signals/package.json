@@ -78,21 +78,21 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@babel/core": "^8.1.2",
-    "@babel/helper-plugin-utils": "^8.0.1",
-    "@babel/types": "^8.1.2",
+    "@babel/core": "^8.1.5",
+    "@babel/helper-plugin-utils": "^8.1.5",
+    "@babel/types": "^8.1.5",
     "unplugin": "^3.7.0"
   },
   "devDependencies": {
-    "@rspack/core": "2.3.3",
-    "@vitest/coverage-v8": "5.1.0",
+    "@rspack/core": "2.3.6",
+    "@vitest/coverage-v8": "5.1.2",
     "esbuild": "0.28.2",
     "react-fine-grained-signals": "workspace:*",
-    "rollup": "4.68.5",
-    "tsdown": "0.23.7",
-    "typescript": "7.1.0-beta",
-    "vitest": "^5.1.0",
-    "webpack": "5.112.2"
+    "rollup": "4.70.0",
+    "tsdown": "0.23.8",
+    "typescript": "7.1.1-rc",
+    "vitest": "^5.1.2",
+    "webpack": "5.113.0"
   },
   "peerDependencies": {
     "react-fine-grained-signals": "workspace:^"

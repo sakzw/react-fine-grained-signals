@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { rollup, type OutputChunk, type Plugin, type RollupLog } from "rollup";
+import { rollup, type OutputChunk, type Plugin, type RollupLog, type SourceMapInput } from "rollup";
 import { transformWithOxc } from "vite";
 import { afterAll, describe, expect, it } from "vitest";
 import rollupAdapter from "../src/rollup.js";
@@ -46,7 +46,9 @@ const jsxTransform: Plugin = {
       jsx: { runtime: "automatic", importSource: "react" },
       sourcemap: true,
     });
-    return { code: result.code, map: result.map };
+    // Oxc types `sources` as possibly undefined, which Rollup 4.70 no longer
+    // accepts; the map Oxc returns here has a string for every source.
+    return { code: result.code, map: result.map as SourceMapInput | undefined };
   },
 };
 

@@ -41,3 +41,24 @@ lint、fmt:check、typecheck、runtime vitest（`--maxWorkers=2`、46ファイ�
 ## GitHub CI
 
 `c59c389`のpushで、Test、E2E、Website CI、Verify actions lockfileがすべて成功した。Testのjobのログに`Using locked action versions from the workflow's lockfile`と出ており、runnerがlockfileのcommitを使ったことを確認した。
+
+## 2026-12-06の更新
+
+同じ方針（pnpmの既定に合わせ、公開から1日以上たった版）で、もう一度最新にした。
+
+- 依存: `@babel/core`・`@babel/types`・`@babel/helper-plugin-utils` 8.1.5、`vite` 8.4.1、`vitest`・`@vitest/coverage-v8` 5.1.2、`@vitejs/plugin-react` 6.3.1、`@rolldown/plugin-babel` 0.3.2、`tsdown` 0.23.8、`oxlint` 1.96.0、`oxfmt` 0.81.0、`rollup` 4.70.0、`@rspack/core` 2.3.6、`webpack` 5.113.0、`@playwright/test`・`playwright` 1.65.2、`@types/node` 26.6.11、`@types/react` 19.3.3、`vocs` 2.14.1、`react-router`・`@react-router/*` 8.5.3、`isbot` 5.2.5
+- `typescript`: `7.1.0-beta`から`7.1.1-rc`（2026-12-04）へ。betaの次のprereleaseで、`latest`の7.0.2は後退になるため。
+- pnpm 12.26.0: `latest`タグの版。12.27.0も1日以上たっているが`latest`ではないので選ばなかった。
+- Node 26.14.0（LTS、2026-11-30）。`devEngines.runtime`とwebsite系workflowの`runtime:`。
+- Playwrightのコンテナ: `v1.65.2-resolute`（digest `sha256:c424a656…`）。
+- `verify-lockfile.yml`の`gh-actions-lock`をv0.5.1に。lockfileの形式は変わらず、`--verify`は通った。`uses:`の各actionはすでに最新だった。
+
+追従した変更は3件。どれもライブラリの挙動は変えていない。
+
+- oxfmt 0.81で`else if (!(…))`の折り返し方が変わり、`transform.ts`を整形し直した。
+- rollup 4.70はsource mapの`sources`を`(string | null)[]`に絞ったが、Oxc（`transformWithOxc`）の型は`undefined`を含む。`tests/rollup-rsc.test.ts`のテスト用pluginで`SourceMapInput`に合わせた。
+- vite 8.4でchunkのsource mapの`sources`が`string | null`になり、`tests/vite-plugin-order.test.ts`で`source?.endsWith`にした。
+
+Vite 8.4はWindows用の`napi-windows-process-start-time`をoptionalに使う。install scriptはなく（ビルド済みのbinaryを同梱）、`allowBuilds`への追加は要らない。
+
+ゲート: lint、fmt:check、typecheck（runtime・transform・examples・website）、runtime vitest（46ファイル・982件）、transform（12ファイル・2119件）、build、size（予算内）、consumer、`test:browser`（53件）、website（build、smoke）が通った。CPUの負荷で、runtimeの初回は2ファイルのworkerの起動が失敗したが、その2ファイルを単独で流すと通った。
