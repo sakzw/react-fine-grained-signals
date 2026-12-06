@@ -1,6 +1,6 @@
 # v0.4.1 ロードマップ
 
-- 状態: **作業中**。下記の修正とdocsの追記を実装した。未commit・未公開。
+- 状態: **実装済み・未公開**。下記の修正とdocsの追記を`main`に入れた（`5d64fe9`〜`f3eae9d`）。版の更新、release notes、publishはまだ。
 - 方針: 破壊的変更なし。v0.4.0のリリース前レビュー（[release-review.ja.md](../v0.4.0/release-review.ja.md)）で見送った指摘を片付ける。
 - 判断基準（メンテナと合意、2026-12-06）: サポートしている使い方で結果が黙って間違い、修正が小さいものだけを直す。稀な書き方でしか起きないもの、エラーとして表に出るもの、利用者側で避けられるものは、ドキュメントに書くだけにする。
 
@@ -30,7 +30,7 @@
 
 ## ゲート
 
-lint、fmt:check、typecheck、runtime vitest（`--maxWorkers=2`、46ファイル・985件）、build、consumer、size（予算内。signal-onlyは4.47から4.49 kB、index-fullは15.87 kB）が通った。transform（2119件）は、最初の実行で1回だけ1件失敗した。そのあとの3回はすべて通った。今回の変更はpluginに触れていない。失敗したテスト名は控えていない。`test:browser`とGitHub CIはまだ。
+lint、fmt:check、typecheck、runtime vitest（`--maxWorkers=2`、46ファイル・985件）、build、consumer、size（予算内。signal-onlyは4.47から4.49 kB、index-fullは15.87 kB）が通った。transform（2119件）は、最初の実行で1回だけ1件失敗した。そのあとの3回はすべて通った。今回の変更はpluginに触れていない。失敗したテスト名は控えていない。`test:browser`はローカルでは実行していない。`f3eae9d`のpushで、GitHub CIのTest、E2E、Website CIがすべて成功した。
 
 ## レビュー
 
