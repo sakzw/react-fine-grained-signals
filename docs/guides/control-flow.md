@@ -70,8 +70,10 @@ supports falsy values, including `0`, `false`, `""`, `null`, and `undefined`.
 ## For
 
 ```ts
+type ForCollection<T> = readonly T[] | ReadonlySet<T>;
+
 interface ForProps<T> {
-  each: SignalInput<readonly T[] | ReadonlySet<T> | null | undefined>;
+  each: SignalInput<ForCollection<T> | null | undefined>;
   fallback?: ReactNode;
   by: (item: T, index: number) => Key;
   children: (item: T, index: number) => ReactNode;

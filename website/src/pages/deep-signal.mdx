@@ -4,7 +4,7 @@ import { DeepSignalDemo } from '../components/demos/DeepSignalDemo'
 # Deep Signal & Collections
 
 ```ts
-deepSignal<T extends object>(initialValue: T): DeepSignal<T>
+deepSignal<T extends object>(initialValue: PlainRoot<T>): DeepSignal<T>
 ```
 
 `deepSignal` tracks plain objects and arrays property by property. Changing one property re-renders only the readers of that

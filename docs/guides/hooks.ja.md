@@ -34,7 +34,7 @@ useSignal<T>(initialValue: T): Signal<T>
 ## useDeepSignal
 
 ```ts
-useDeepSignal<T extends object>(initialValue: T | (() => T)): DeepSignal<T>
+useDeepSignal<T extends object>(initialValue: PlainRoot<T> | (() => PlainRoot<T>)): DeepSignal<T> // PlainRootはMap、Set、WeakMap、WeakSetのrootを拒否する
 ```
 
 property単位で追跡するdeep signalを、コンポーネントの生存期間中1つ保持します。

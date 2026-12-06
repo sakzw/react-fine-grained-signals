@@ -42,7 +42,7 @@ computed<T>(options: { get: () => T; set: (value: T) => void }): Signal<T>
 
 Creates a lazily evaluated, read-only derived value. It exposes the same `.value` and `.peek()` as `signal`, and re-evaluates on the next read after a dependency its getter read has changed.
 
-A computed is linked into the signals it read only while something subscribes to it (an `effect`, `useSignalValue`, a tracked component). With no subscriber, as in Preact signals, it records the versions of what it read and checks them on its next read, so those signals never keep it alive: wherever it was created, it is garbage collected once your code drops it, with no owner or release call. It links when something subscribes, without running its getter again, and unlinks when its last subscriber leaves; its next read then runs the getter again. An `effect` created inside its getter while nothing subscribes is disposed when the read returns.
+A computed is linked into the signals it read only while something subscribes to it (an `effect`, `useSignalValue`, a tracked component). With no subscriber, as in Preact signals, it records the versions of what it read and checks them on its next read, so those signals never keep it alive: wherever it was created, it is garbage collected once your code drops it, with no owner or release call. It links when something subscribes, without running its getter again, and unlinks when its last subscriber leaves; its next read then runs the getter again. An `effect` created inside its getter while nothing subscribes is disposed when the read returns. Because subscribing does not run the getter again, a computed read once before it gained a subscriber has no such effect until a dependency changes. Effects in a getter must also not read a computed that depends on the one being evaluated. That cycle is not supported; the effect can throw `Computed cycle detected` or see a value one step behind. Keep signal writes out of a getter as well: when an effect's cleanup reads a computed whose getter writes a signal, the effects queued behind that cleanup can miss the update.
 
 Pass a getter and setter object to create a writable computed value. The getter remains the source of truth; assigning `.value` calls the user setter and does not copy a value into a second signal. The setter runs untracked and inside a batch, so reading other signals in the setter does not add dependencies and multiple writes notify observers after the setter finishes.
 
@@ -112,8 +112,10 @@ Runs the callback without collecting reactive dependencies, and returns its resu
 ## deepSignal
 
 ```ts
-deepSignal<T extends object>(initialValue: T): DeepSignal<T>
+deepSignal<T extends object>(initialValue: PlainRoot<T>): DeepSignal<T> // PlainRoot rejects a Map, Set, WeakMap or WeakSet root
 ```
+
+`PlainRoot<T>` is exported. A generic function that passes its argument on to `deepSignal` declares it as `PlainRoot<T>`, since TypeScript cannot prove that a bare `T` is not a collection.
 
 Adds property-level tracking for plain objects and arrays. Proxies are created lazily and cached, so aliases and cycles retain stable identity. `Map`, `Set`, `WeakMap`, and `WeakSet` are not tracked by `deepSignal`; use [`deepCollectionSignal`](#deepcollectionsignal) for those.
 

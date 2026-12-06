@@ -42,7 +42,7 @@ computed<T>(options: { get: () => T; set: (value: T) => void }): Signal<T>
 
 遅延評価される読み取り専用の派生値を作成します。`signal` と同じ `.value` と `.peek()` を公開し、getterが読んだ依存が変化したあと、次の読み取り時に再評価されます。
 
-computedが読んだsignalにlinkされるのは、何か（`effect`、`useSignalValue`、tracked component）が購読している間だけです。購読者がいないときは、Preact signalsと同じく読んだもののversionを記録して次の読み取りで確認するので、signalがcomputedを保持し続けることはありません。どこで作ったものでも、持ち主や解放の呼び出しなしに、コードから参照されなくなればgarbage collectされます。何かが購読するとgetterを再実行せずにlinkし、最後の購読者が抜けるとlinkを外します。そのあとの読み取りではgetterを再実行します。購読者がいない間にgetterの中で作った`effect`は、読み取りが返った時点で破棄されます。
+computedが読んだsignalにlinkされるのは、何か（`effect`、`useSignalValue`、tracked component）が購読している間だけです。購読者がいないときは、Preact signalsと同じく読んだもののversionを記録して次の読み取りで確認するので、signalがcomputedを保持し続けることはありません。どこで作ったものでも、持ち主や解放の呼び出しなしに、コードから参照されなくなればgarbage collectされます。何かが購読するとgetterを再実行せずにlinkし、最後の購読者が抜けるとlinkを外します。そのあとの読み取りではgetterを再実行します。購読者がいない間にgetterの中で作った`effect`は、読み取りが返った時点で破棄されます。購読してもgetterは再実行されないため、購読者がつく前に一度読んだcomputedでは、依存が変わるまでそのeffectは存在しません。また、getterの中のeffectから、評価中のcomputedに依存するcomputedを読まないでください。この循環はサポートしておらず、effectで`Computed cycle detected`が投げられたり、1つ前の値が見えたりします。getterの中でsignalに書くことも避けてください。effectのcleanupが、signalに書くgetterを持つcomputedを読むと、そのcleanupの後ろに並んでいるeffectに更新が届かないことがあります。
 
 getterとsetterを持つオブジェクトを渡すと、書き込み可能なcomputedを作成します。getterが値の真偽を決め、`.value`への代入はユーザー定義のsetterを呼びます。別のsignalへ値をコピーするものではありません。setterは依存追跡なし、かつbatch内で実行されるため、setter内で別のsignalを読むことはcomputedの依存にならず、複数の書き込みはsetter完了後に購読者へ通知されます。
 
@@ -112,8 +112,10 @@ untracked<T>(fn: () => T): T
 ## deepSignal
 
 ```ts
-deepSignal<T extends object>(initialValue: T): DeepSignal<T>
+deepSignal<T extends object>(initialValue: PlainRoot<T>): DeepSignal<T> // PlainRootはMap、Set、WeakMap、WeakSetのrootを拒否する
 ```
+
+`PlainRoot<T>`はexportしています。引数を`deepSignal`へそのまま渡すgenericな関数では、引数の型を`PlainRoot<T>`と書いてください。素の`T`では、collectionでないことをTypeScriptが証明できません。
 
 プレーンオブジェクトと配列にプロパティ単位の追跡を追加します。proxyは遅延生成されてキャッシュされるため、エイリアスや循環参照でも同一性が保たれます。`Map`、`Set`、`WeakMap`、`WeakSet`は `deepSignal` では追跡しません。それらには[`deepCollectionSignal`](#deepcollectionsignal)を使ってください。
 
