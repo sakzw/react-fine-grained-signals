@@ -364,7 +364,8 @@ function setDomProp(node: Element, name: string, value: unknown): void {
       else (node as HTMLElement).id = String(value);
       return;
     case "className":
-      (node as HTMLElement).className = value == null ? "" : String(value);
+      if (value == null) node.removeAttribute("class");
+      else (node as HTMLElement).className = String(value);
       return;
     case "hidden":
       // The `hidden` content attribute also accepts the DOM-native keyword

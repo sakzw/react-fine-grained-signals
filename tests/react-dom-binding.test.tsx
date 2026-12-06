@@ -290,6 +290,23 @@ describe("Direct DOM binding", () => {
     expect(svg.hasAttribute("id")).toBe(false);
   });
 
+  it("removes the class attribute for an undefined className, as React does", () => {
+    const className = signal<string | undefined>(undefined);
+    const { container } = render(<div className={className} />);
+    const node = container.querySelector("div")!;
+    expect(node.hasAttribute("class")).toBe(false);
+
+    act(() => {
+      className.value = "card";
+    });
+    expect(node.getAttribute("class")).toBe("card");
+
+    act(() => {
+      className.value = undefined;
+    });
+    expect(node.hasAttribute("class")).toBe(false);
+  });
+
   it("reconciles nullish title and id bindings across Activity hide and reveal", async () => {
     const title = signal<string | null | undefined>(null);
     const id = signal<string | null | undefined>(undefined);
