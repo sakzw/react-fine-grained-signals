@@ -1,0 +1,39 @@
+# v0.4.1 ロードマップ
+
+- 状態: **作業中**。下記の修正とdocsの追記を実装した。未commit・未公開。
+- 方針: 破壊的変更なし。v0.4.0のリリース前レビュー（[release-review.ja.md](../v0.4.0/release-review.ja.md)）で見送った指摘を片付ける。
+- 判断基準（メンテナと合意、2026-12-06）: サポートしている使い方で結果が黙って間違い、修正が小さいものだけを直す。稀な書き方でしか起きないもの、エラーとして表に出るもの、利用者側で避けられるものは、ドキュメントに書くだけにする。
+
+## 直したもの
+
+1. **getterの中でeffectを作るcomputedに購読者が2つ以上あると、2つ目以降に通知されない。** 1つ目のeffectの`checkDirty`がgetterを再実行し、その中の`effect()`が入れ子の`flush()`を呼んでいた。入れ子のflushが、キューに残っていた2つ目のeffectを計算途中のcomputedに対して処理し、`Pending`を落としていた。2つ目のeffectは一度も再実行されなかった。`runEffect`で`checkDirty`の間だけ`batchDepth`を上げた（`src/core/alien-derived-runtime-core.mts`）。getterの中でsignalに書く場合も、同じ入れ子のflushで後ろのeffectが漏れることがあり、このガードで直る（レビューで確認）。
+   - レビューで、同じ漏れが**effectのcleanup**からも起きると分かった。cleanupは`runEffectBody`の前に`runDepth`も`batchDepth`も0のまま走るので、そこでcomputedを更新してgetterが`effect()`を作ると、`effect()`の作成時のflushが入れ子になる。`effect()`の作成時のflushを、flushの実行中（`flushIndex`が0でない）は行わないようにした。cleanup全体を`batchDepth`で囲む案は、cleanupの中の書き込みの実行順まで変わるので採らなかった。
+   - テスト: `tests/effect-lifecycle.test.ts`に2件（checkDirtyの経路、cleanupの経路）。
+2. **`className`のsignalが`undefined`のとき`class=""`が残る。** Reactと同じく属性を消すようにした（`src/runtime/jsx.ts`）。`className`の型は`null`を受け付けないので、テストは`undefined`で書いた。テスト: `tests/react-dom-binding.test.tsx`。
+3. **`PlainRoot<T>`をexportした。** `deepSignal`を包むgenericな関数（`<T extends object>(x: T) => deepSignal(x)`）は型エラーになり、引数を`PlainRoot<T>`と書くしか回避策がなかった。型だけなのでバンドルは変わらない。テスト: `tests/deep-signal-types.ts`。
+
+追加した3件の実行時テストは、修正を外すと失敗することを確認した。
+
+## ドキュメントに書いたもの（直さない）
+
+- バインドしたcomputedが例外を投げ続けている間に親が再レンダーされると、renderの中で読むので、エラーはError Boundaryに届く（jsdomで確認）。「Error Boundaryは関与しない」という記述を直した（`docs/guides/jsx-bindings`）。
+- refを`null`で呼んで解除する古い方式のref合成helperの下では、bindingが解除されない。helperは呼んだrefのcleanupを返す必要があると書いた（`docs/guides/jsx-bindings`）。
+- 購読前に一度読んだcomputedは、購読してもgetterを再実行しないので、getterの中のeffectが依存の変化まで存在しない。getterの中のeffectから、評価中のcomputedに依存するcomputedを読む循環はサポートしない（`docs/guides/core-primitives`）。
+- 循環の場合は、`Computed cycle detected`が投げられるか、1つ前の値が見える（レビューで確認）。
+- effectのcleanupが、getterでsignalに書くcomputedを読むと、cleanupの後ろのeffectに更新が届かない（2回目のレビューで指摘。HEADから同じ）。書き込みの`flush()`が入れ子になるため。直すにはcleanup全体を`batchDepth`で囲むことになり、cleanupの中の書き込みの実行順も変わる。getterの中の書き込みは避けるべき書き方なので、docsに書くだけにした。
+- `ForCollection<T>`をcontrol-flowのガイドのシグネチャに出した。`deepSignal`のシグネチャを`PlainRoot<T>`に揃えた（guide、`hooks.ja.md`、website）。
+
+## 見送り（v0.4.1では扱わない）
+
+- Fast Refreshで、Hookの依存配列の長さを変える編集をするとエラーになる問題。開発時だけで、v0.3.0から同じ。
+- 診断の既定エラー化（M9）とその前提の改修、コアの切り出し、transform解析の再帰の反復化。v0.4.0の見送り表のとおり。
+
+## ゲート
+
+lint、fmt:check、typecheck、runtime vitest（`--maxWorkers=2`、46ファイル・985件）、build、consumer、size（予算内。signal-onlyは4.47から4.49 kB、index-fullは15.87 kB）が通った。transform（2119件）は、最初の実行で1回だけ1件失敗した。そのあとの3回はすべて通った。今回の変更はpluginに触れていない。失敗したテスト名は控えていない。`test:browser`とGitHub CIはまだ。
+
+## レビュー
+
+独立したレビューを2本受けた（コアとJSXの修正、docsと実装の整合）。指摘はcleanupの経路の漏れと、循環の場合の説明の不足の2件で、どちらも反映した。docsのほかの記述は、テストで確認して正しかった。
+
+2回目のレビュー（差分全体、特に`effect()`の作成時のflushを飛ばす変更）では、変更による不具合はなかった。`flushIndex`はflushの外では必ず0で、飛ばしたflushの仕事は外側のflushのloopが拾う。観測できる違いは、cleanupが直接`effect()`を作ったときに、キューの後ろのeffectより先に自分の本体が走るようになる順序だけで、キューの順に合う。指摘は、getterで書くcomputedをcleanupから読む場合の漏れ（既存、docsに記載）と、docsの句読点の2件。
