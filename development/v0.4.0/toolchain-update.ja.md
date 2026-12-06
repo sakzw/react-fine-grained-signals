@@ -72,3 +72,7 @@ Vite 8.4はWindows用の`napi-windows-process-start-time`をoptionalに使う。
 - スクリプトはTypeScriptで書き、Node 26でそのまま実行する。jobでは`pnpm/setup`（`install: false`）でdevEnginesのNodeを入れる。`tsconfig.json`の`include`に`scripts/**/*.ts`を足した。
 - 確認: v0.4.0の本文は手で作ったものと一致し、v0.3.0のリンクは公開済みのReleaseと一致した。versionの食い違いと、npmにない版（公開前のv0.4.0）では失敗した。
 - 残り: `github-pages` environmentはdeployを`main`ブランチにだけ許可しているので、`v*`のtagを許可する規則を足す必要がある（リポジトリ設定）。
+
+## v0.4.0の公開（2026-12-06）
+
+両packageを手元から`pnpm publish`し（01:40 UTC）、`v0.4.0`のtagをpushした。`release.yml`がnpmの両版を確かめてGitHub Releaseを作り（Latest、リンクは`blob/v0.4.0/…`）、`Deploy Website`がtagの内容でPagesを更新した。どちらも成功した。npmで空のdirectoryに両packageの0.4.0とReact 19を入れ、`signal`/`computed`/`effect`、`jsx/jsx-runtime`、pluginの`/vite` entryが読み込めて動くことを確認した。
