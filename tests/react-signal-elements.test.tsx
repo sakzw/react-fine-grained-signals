@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Fragment, jsx, jsxs } from "../src/jsx/jsx-runtime.js";
 import { jsxDEV } from "../src/jsx/jsx-dev-runtime.js";
 import { signal } from "../src/index.js";
+import { coreRuntime } from "../src/core/core-runtime.js";
 import { createElement as createSignalAwareElement } from "../src/jsx.js";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -101,6 +102,32 @@ describe("Signal children, props, and refs", () => {
     });
     expect(screen.getByLabelText("nested signal child").textContent).toBe("changed");
     expect(parentRenders).toHaveBeenCalledTimes(1);
+  });
+
+  it("follows the new signal and releases the old one when a signal child is replaced", () => {
+    const first = signal("first");
+    const second = signal("second");
+
+    function Parent({ source }: { source: typeof first }) {
+      return <span aria-label="replaced signal child">{source}</span>;
+    }
+
+    const view = render(<Parent source={first} />);
+    expect(screen.getByLabelText("replaced signal child").textContent).toBe("first");
+
+    view.rerender(<Parent source={second} />);
+    expect(screen.getByLabelText("replaced signal child").textContent).toBe("second");
+    expect(coreRuntime.hasSubscribers(first)).toBe(false);
+    expect(coreRuntime.hasSubscribers(second)).toBe(true);
+
+    act(() => {
+      first.value = "stale";
+    });
+    expect(screen.getByLabelText("replaced signal child").textContent).toBe("second");
+    act(() => {
+      second.value = "changed";
+    });
+    expect(screen.getByLabelText("replaced signal child").textContent).toBe("changed");
   });
 
   it("updates className safely on a tag shared by the HTML and SVG namespaces", () => {

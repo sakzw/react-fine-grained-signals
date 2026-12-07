@@ -336,6 +336,43 @@ describe("useSignalTracking render tracking", () => {
     expect(screen.getByLabelText("memoized bare child").textContent).toBe("A");
   });
 
+  it("renders a tracked child once when its tracked parent reads the same signal", () => {
+    const source = signal(0);
+    const parentRenders = vi.fn();
+    const childRenders = vi.fn();
+
+    function Child() {
+      useSignalTracking();
+      childRenders(source.value);
+      return <output aria-label="shared read child">{source.value}</output>;
+    }
+
+    function Parent() {
+      useSignalTracking();
+      parentRenders(source.value);
+      return (
+        <section aria-label="shared read parent">
+          {source.value}
+          <Child />
+        </section>
+      );
+    }
+
+    render(<Parent />);
+    parentRenders.mockClear();
+    childRenders.mockClear();
+
+    act(() => {
+      source.value = 1;
+    });
+
+    // Both stores are notified by the same write, so React renders them in one
+    // pass instead of re-rendering the child for its own notification.
+    expect(parentRenders.mock.calls).toEqual([[1]]);
+    expect(childRenders.mock.calls).toEqual([[1]]);
+    expect(screen.getByLabelText("shared read parent").textContent).toBe("11");
+  });
+
   it("keeps a cached computed live across unrelated parent rerenders", () => {
     const source = signal(2);
     const doubled = computed(() => source.value * 2);
