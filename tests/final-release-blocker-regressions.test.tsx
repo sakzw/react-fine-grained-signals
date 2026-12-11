@@ -291,11 +291,13 @@ function switchToPlain<T>(
 }
 
 describe("a host prop switched from a signal binding back to a plain value", () => {
-  it("re-enables a button whose plain value equals the render-time snapshot", () => {
+  // Not a `<button>`: a Signal `disabled` on it renders through a component
+  // (see `resolveFullElementType`), so the switch remounts it.
+  it("re-enables a fieldset whose plain value equals the render-time snapshot", () => {
     const { node } = switchToPlain(false, true, false, (disabled) => (
-      <button disabled={disabled as boolean}>test</button>
+      <fieldset disabled={disabled as boolean}>test</fieldset>
     ));
-    expect((node as HTMLButtonElement).disabled).toBe(false);
+    expect((node as HTMLFieldSetElement).disabled).toBe(false);
   });
 
   it("restores a className whose plain value equals the render-time snapshot", () => {
@@ -357,10 +359,10 @@ describe("a host prop switched from a signal binding back to a plain value", () 
     function App({ bound }: { bound: boolean }) {
       useSignalTracking();
       void bump.value;
-      return <button disabled={bound ? disabled : true}>test</button>;
+      return <fieldset disabled={bound ? disabled : true}>test</fieldset>;
     }
     const view = render(<App bound />);
-    const button = view.container.querySelector("button")!;
+    const fieldset = view.container.querySelector("fieldset")!;
     act(() => {
       disabled.value = true;
     });
@@ -368,15 +370,15 @@ describe("a host prop switched from a signal binding back to a plain value", () 
     act(() => {
       bump.value++;
     });
-    expect(button.disabled).toBe(true);
+    expect(fieldset.disabled).toBe(true);
     act(() => {
       disabled.value = false;
     });
-    expect(button.disabled).toBe(false);
+    expect(fieldset.disabled).toBe(false);
 
     view.rerender(<App bound={false} />);
-    expect(view.container.querySelector("button")).toBe(button);
-    expect(button.disabled).toBe(true);
+    expect(view.container.querySelector("fieldset")).toBe(fieldset);
+    expect(fieldset.disabled).toBe(true);
   });
 
   it("keeps the element, its children's state, and focus across the switch", () => {

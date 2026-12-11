@@ -145,43 +145,48 @@ describe("Signal disabled on controls React gates", () => {
     container.remove();
   });
 
-  it("keeps the direct binding when the element has no handler React would drop", () => {
-    const disabled = signal(true);
-    const text = signal("x");
-    const onParentClick = vi.fn();
-    let ownerRenders = 0;
-    function Owner() {
-      ownerRenders += 1;
+  it("keeps the element and its focus when a handler is added or removed", () => {
+    const disabled = signal(false);
+    const onClick = vi.fn();
+    function Owner({ armed }: { armed: boolean }) {
       return (
-        <div onClick={onParentClick}>
-          <input disabled={disabled} bindValue={text} />
-          <button type="submit" disabled={disabled}>
-            send
+        <>
+          <input disabled={disabled} onClick={armed ? onClick : undefined} />
+          <button type="button" disabled={disabled} onClick={armed ? onClick : undefined}>
+            go
           </button>
-        </div>
+        </>
       );
     }
-    const element = jsx("button", { disabled, children: "x" });
-    expect(element.type).toBe("button");
-
-    render(<Owner />);
+    const view = render(<Owner armed={false} />);
     const input = screen.getByRole("textbox") as HTMLInputElement;
     const button = screen.getByRole("button") as HTMLButtonElement;
-    disabled.value = false;
-    // Written by the binding during the write, not at React's next commit.
-    expect(input.disabled).toBe(false);
-    expect(button.disabled).toBe(false);
+    input.focus();
+    view.rerender(<Owner armed />);
+    expect(screen.getByRole("textbox")).toBe(input);
+    expect(screen.getByRole("button")).toBe(button);
+    expect(document.activeElement).toBe(input);
+
+    act(() => {
+      disabled.value = true;
+    });
+    act(() => {
+      disabled.value = false;
+    });
     fireEvent.click(button);
-    expect(onParentClick).toHaveBeenCalledTimes(1);
-    expect(ownerRenders).toBe(1);
+    expect(onClick).toHaveBeenCalledTimes(1);
+
+    view.rerender(<Owner armed={false} />);
+    expect(screen.getByRole("button")).toBe(button);
   });
 
-  it("wraps for a capture or mouse handler, not only onClick", () => {
+  it("wraps the gated tags whatever handlers they have, and nothing else", () => {
     const disabled = signal(true);
-    expect(jsx("select", { disabled, onMouseDownCapture: () => {} }).type).not.toBe("select");
-    expect(jsx("textarea", { disabled, onMouseEnter: () => {} }).type).not.toBe("textarea");
-    expect(jsx("button", { disabled, onClick: undefined }).type).toBe("button");
-    expect(jsx("button", { disabled, onKeyDown: () => {} }).type).toBe("button");
+    for (const tag of ["button", "input", "select", "textarea"] as const) {
+      expect(jsx(tag, { disabled }).type).not.toBe(tag);
+      expect(jsx(tag, { disabled, onKeyDown: () => {} }).type).toBe(jsx(tag, { disabled, onClick: () => {} }).type);
+    }
+    expect(jsx("button", { disabled: true, onClick: () => {} }).type).toBe("button");
     expect(jsx("div", { disabled, onClick: () => {} }).type).toBe("div");
   });
 

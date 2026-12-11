@@ -418,19 +418,19 @@ describe("JSX pragma: uncopied-props fast path", () => {
   });
 
   it("still builds a fresh props object for a host element with a reactive prop", () => {
-    const disabled = signal(true);
-    const original: Record<string, unknown> = { "aria-label": "reactive box", disabled };
+    const hidden = signal(true);
+    const original: Record<string, unknown> = { "aria-label": "reactive box", hidden };
 
-    const element = jsx("button", original, undefined);
+    const element = jsx("div", original, undefined);
     // A binding was found, so the element keeps its host type but gets a
     // transformed props copy carrying the binding ref -- proving the fast path
     // was correctly skipped, not merely that some object happens to differ.
-    expect(element.type).toBe("button");
+    expect(element.type).toBe("div");
     expect(element.props).not.toBe(original);
     expect(typeof (element.props as { ref?: unknown }).ref).toBe("function");
     // The original object itself must never be mutated, even though a copy
     // was required.
-    expect(original.disabled).toBe(disabled);
+    expect(original.hidden).toBe(hidden);
   });
 
   it("never mutates the original props object for a two-way bound value", () => {

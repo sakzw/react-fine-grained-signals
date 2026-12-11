@@ -1512,7 +1512,7 @@ function findHostBindings(props: HostProps, tagName: string): Binding[] {
     }
     if (isReactiveHostProp(name, value)) {
       // React itself must see this one change (see `resolveFullElementType`).
-      if (name === "disabled" && needsReactDisabled(tagName, props)) continue;
+      if (name === "disabled" && reactDisabledGateTags.has(tagName)) continue;
       const kind = resolveBindingKind(tagName, name, inputType);
       bindings.push([name, value, kind, readInitialValue(value, kind)]);
     }
@@ -1601,26 +1601,15 @@ function transformFullHostProps(type: string, input: HostProps): HostProps {
 export const transformJsxProps = createJsxPropsTransform(transformFullHostProps);
 
 /**
- * The tags and their own handlers React DOM drops while the fiber's
- * `props.disabled` is truthy (`getListener` in react-dom). React reads the
- * prop it last rendered, not the DOM, so a direct binding that only writes
- * `node.disabled` would leave these handlers dropped after the Signal turns
- * `false`. Handlers on other elements, ancestors included, are not gated.
+ * The tags whose own mouse handlers (`onClick`, `onMouseDown`, ...) React DOM
+ * drops while the fiber's `props.disabled` is truthy (`getListener` in
+ * react-dom). React reads the prop it last rendered, not the DOM, so a direct
+ * binding that only writes `node.disabled` would leave those handlers dropped
+ * after the Signal turns `false`. A Signal `disabled` on these tags always
+ * reaches React instead, whatever handlers the element has, so adding or
+ * removing a handler never changes the element's type.
  */
 const reactDisabledGateTags = new Set(["button", "input", "select", "textarea"]);
-const reactDisabledGatedHandler = /^on(?:(?:Click|DoubleClick|Mouse(?:Down|Move|Up))(?:Capture)?|MouseEnter)$/;
-
-/**
- * Whether a Signal `disabled` on `tag` has to reach React as a rendered prop:
- * only when the element carries a handler React would drop. Without one, the
- * direct binding keeps writing the DOM, with no re-render and no delay.
- */
-function needsReactDisabled(tag: string, props: HostProps): boolean {
-  return (
-    reactDisabledGateTags.has(tag) &&
-    Object.keys(props).some((name) => reactDisabledGatedHandler.test(name) && props[name] !== undefined)
-  );
-}
 
 const signalDisabledHosts = new Map<string, React.FunctionComponent<HostProps>>();
 
@@ -1644,16 +1633,15 @@ function getSignalDisabledHost(tag: string): React.FunctionComponent<HostProps> 
 }
 
 /**
- * The element type for transformed props: a Signal `disabled` that
- * `needsReactDisabled` left unbound in `findHostBindings` makes the host
+ * The element type for transformed props: one of `reactDisabledGateTags` with
+ * a Signal `disabled` (left unbound by `findHostBindings`) becomes
  * `getSignalDisabledHost(tag)`; anything else keeps its type. The swap changes
- * the element's type, so a render that starts or stops meeting that condition
- * (a Signal versus a plain `disabled`, or adding or removing the last gated
- * handler) remounts the element.
+ * the element's type, so switching one element between a Signal and a plain
+ * `disabled` across renders remounts it.
  */
 export function resolveFullElementType(type: React.ElementType, props: unknown): React.ElementType {
-  if (typeof type !== "string" || !isSignal((props as HostProps).disabled)) return type;
-  return needsReactDisabled(type, props as HostProps) ? getSignalDisabledHost(type) : type;
+  if (typeof type !== "string" || !reactDisabledGateTags.has(type)) return type;
+  return isSignal((props as HostProps).disabled) ? getSignalDisabledHost(type) : type;
 }
 
 /**

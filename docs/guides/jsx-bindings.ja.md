@@ -116,7 +116,7 @@ export function Field() {
 
 `title` または `id` のbindingに `null` / `undefined` を書き込むと、React DOMと同じように属性が削除されます。
 
-自身にマウス系のハンドラー(`onClick`、`onDoubleClick`、`onMouseDown`、`onMouseUp`、`onMouseMove`、それぞれのcapture版、`onMouseEnter`)を持つ `button`、`input`、`select`、`textarea` へのsignalの `disabled` だけは、DOMへ直接書き込みません。React DOMは、最後に描画した `disabled` が真の間、これらのハンドラーを呼びません。そのため、この要素は小さなコンポーネントを通して描画され、signalが変わるとその要素だけが再レンダーされます。ownerは再レンダーされません。更新はReactを通るので、DOMが変わるのは書き込みの最中ではなくReactのcommit時(書き込みの次のmicrotask)です。失敗する `computed` のエラーは最も近いError Boundaryに届きます。描画ごとに最後のハンドラーを付け外ししたり、signalの `disabled` と通常の値を切り替えたりすると、要素は作り直されます。`onSubmit` を持つformの中の送信ボタンのように、そうしたハンドラーがない要素では、他のpropと同じくbindingがDOMへ直接書き込みます。
+`button`、`input`、`select`、`textarea` へのsignalの `disabled` だけは、DOMへ直接書き込みません。React DOMは、最後に描画した `disabled` が真の間、その要素の `onClick` などのマウス系のハンドラーを呼びません。そのため、これらの要素は小さなコンポーネントを通して描画され、signalが変わるとその要素だけが再レンダーされます。要素がそうしたハンドラーを持つかどうかにかかわらず同じなので、ハンドラーを付け外ししても要素は変わりません。ownerは再レンダーされません。更新はReactを通るので、DOMが変わるのは書き込みの最中ではなくReactのcommit時(書き込みの次のmicrotask)です。失敗する `computed` のエラーは最も近いError Boundaryに届きます。同じ要素で描画ごとにsignalの `disabled` と通常の値を切り替えると、要素は作り直されます。
 
 ## style
 
