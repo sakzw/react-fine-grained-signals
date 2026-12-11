@@ -281,10 +281,17 @@ describe("deepSignal", () => {
     const state = deepSignal({ items: Array.from({ length: 100 }, (_, index) => `item-${index}`) });
     const values: Array<string | undefined> = [];
     const existence: boolean[] = [];
+    const kept: Array<string | undefined> = [];
 
     // The range removed by this length change is much larger than the number
     // of observed indices. This exercises the sparse-index path and verifies
-    // both value reads and `in` checks remain subscribed after truncation.
+    // both value reads and `in` checks remain subscribed after truncation, and
+    // that an observed index below the new length is left alone.
+    disposers.push(
+      effect(() => {
+        kept.push(state.value.items[10]);
+      }),
+    );
     disposers.push(
       effect(() => {
         values.push(state.value.items[90]);
@@ -300,6 +307,7 @@ describe("deepSignal", () => {
 
     expect(values).toEqual(["item-90", undefined]);
     expect(existence).toEqual([true, false]);
+    expect(kept).toEqual(["item-10"]);
 
     state.value.items[90] = "restored";
     state.value.items[92] = "restored existence";
@@ -879,7 +887,9 @@ describe("deepSignal", () => {
     });
 
     const before = metadataOf(state.value.list);
-    expect(before.propertyIndices).toHaveLength(40);
+    expect(before.properties.filter((key) => key !== "length")).toEqual(
+      Array.from({ length: 40 }, (_, index) => String(index)),
+    );
     expect(before.properties).toHaveLength(41);
 
     // With the subscriber gone, the version signals for keys that no longer
@@ -888,8 +898,8 @@ describe("deepSignal", () => {
     state.value.list.length = 0;
 
     const afterTruncation = metadataOf(state.value.list);
-    expect(afterTruncation.propertyIndices).toEqual([]);
     expect(afterTruncation.properties).toEqual(["length"]);
+    expect(afterTruncation.existence).toEqual([]);
 
     const rootBefore = metadataOf(state.value);
     expect(rootBefore.properties).toContain("removable");

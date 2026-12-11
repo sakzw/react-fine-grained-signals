@@ -166,20 +166,32 @@ export function getProductionDeepSignals(): NonNullable<typeof productionDeepSig
 
 /**
  * Reports the per-key reactive metadata currently retained for a deep proxy
- * (or for the raw object behind it). This package-internal helper is not part
- * of any published entry point.
+ * (or for the raw object behind it). Exposed for this package's own tests
+ * only: it is absent from every published entry point, and the shape it
+ * returns is internal detail, not API. It lives outside the engine factory so
+ * a bundle that never calls it does not carry it.
  */
 export function inspectDeepSignalMetadata(
   value: object,
-): ReturnType<ReturnType<typeof createDeepSignalFactory>["inspectDeepSignalMetadata"]> {
-  return getProductionDeepSignals().inspectDeepSignalMetadata(value);
+): { properties: PropertyKey[]; existence: PropertyKey[] } | undefined {
+  const { rawToMetadata, proxyToRaw } = getProductionDeepSignals();
+  const metadata = rawToMetadata.get(proxyToRaw.get(value) ?? value);
+  if (metadata === undefined) return undefined;
+  return { properties: [...metadata.properties.keys()], existence: [...metadata.existence.keys()] };
 }
 
-/** Package-internal: primitive collection keys that still retain version metadata. */
+/** Test-only, like `inspectDeepSignalMetadata`: primitive collection keys that still retain version metadata. */
 export function inspectCollectionMetadata(
   value: object,
-): ReturnType<ReturnType<typeof createDeepSignalFactory>["inspectCollectionMetadata"]> {
-  return getProductionDeepSignals().inspectCollectionMetadata(value);
+): { values: unknown[]; existence: unknown[]; members: unknown[] } | undefined {
+  const { proxyToRaw, getCollectionMetadata } = getProductionDeepSignals();
+  const metadata = getCollectionMetadata()?.get(proxyToRaw.get(value) ?? value);
+  if (metadata === undefined) return undefined;
+  return {
+    values: [...metadata.values.keys()],
+    existence: [...metadata.existence.keys()],
+    members: [...metadata.members.keys()],
+  };
 }
 
 /**

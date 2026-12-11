@@ -53,6 +53,9 @@ function setUpReactiveCollectionIterator(): void {
   plainResultIteratorNext.add(ReactiveCollectionIterator.prototype.next);
 }
 
+/** The native methods the shared wrappers call on the collection's own prototype. */
+type NativeMethod = "get" | "has" | "set" | "add" | "delete" | "clear" | "keys" | "values" | "entries" | "forEach";
+
 interface CollectionMetadata extends SweepState {
   values: Map<unknown, VersionSignal>;
   existence: Map<unknown, VersionSignal>;
@@ -60,9 +63,6 @@ interface CollectionMetadata extends SweepState {
   objectValues: WeakMap<object, VersionSignal>;
   objectExistence: WeakMap<object, VersionSignal>;
   objectMembers: WeakMap<object, VersionSignal>;
-  weakValues: WeakMap<object, VersionSignal>;
-  weakExistence: WeakMap<object, VersionSignal>;
-  weakMembers: WeakMap<object, VersionSignal>;
   size?: VersionSignal;
   keysIteration?: VersionSignal;
   entriesIteration?: VersionSignal;
@@ -122,12 +122,24 @@ const wrapIterator = (
 /** Builds the collection support for one engine; called once, on first use. */
 export function createCollectionSupport(ctx: CollectionContext): CollectionSupport {
   setUpReactiveCollectionIterator();
-  const { adapter, shouldTrackDeepRead, toRaw, proxyToRaw, lookupIdentity, isPlainObjectOrArray } = ctx;
-  const getNativeCollectionKind = ctx.collectionKindOf;
+  const [
+    adapter,
+    batchWrite,
+    shouldTrackDeepRead,
+    toRaw,
+    proxyToRaw,
+    lookupIdentity,
+    getNativeCollectionKind,
+    runSweep,
+    scheduleSweep,
+    isPlainObjectOrArray,
+    prepareDeepValue,
+    wrapDeep,
+  ] = ctx;
   const reactiveCollections = new WeakMap<object, CollectionMetadata>();
   let support: CollectionSupport;
-  const unwrap = <T>(value: T): T => ctx.prepareDeepValue(value, support);
-  const wrap = <T>(value: T): T => ctx.wrap(value, support);
+  const unwrap = <T>(value: T): T => prepareDeepValue(value, support);
+  const wrap = <T>(value: T): T => wrapDeep(value, support);
 
   function isStandardCollection(
     value: unknown,
@@ -203,31 +215,6 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
     return version;
   };
 
-  const weakCollectionVersion = (
-    metadata: CollectionMetadata,
-    kind: "weakValues" | "weakExistence" | "weakMembers",
-    key: object,
-  ): VersionSignal => {
-    const versions = metadata[kind];
-    let version = versions.get(key);
-    if (version === undefined) {
-      version = adapter.createVersionSignal(0);
-      versions.set(key, version);
-    }
-    return version;
-  };
-
-  // A WeakMap/WeakSet only ever holds weak keys: every caller has rejected
-  // any other key before it gets here, as the native collection would.
-  const notifyWeakCollectionKey = (
-    metadata: CollectionMetadata,
-    weakKind: "weakValues" | "weakExistence" | "weakMembers",
-    key: unknown,
-  ): void => {
-    const version = metadata[weakKind].get(key as object);
-    if (version !== undefined) version.value += 1;
-  };
-
   /** A change to which keys or members exist: size and both iteration orders. */
   const notifyStructure = (metadata: CollectionMetadata): void => {
     if (metadata.size !== undefined) metadata.size.value += 1;
@@ -289,13 +276,11 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
       else if (remaining !== candidates) metadata.prunable.set(key, remaining);
     },
   };
-  const sweepCollectionKeys = (metadata: CollectionMetadata): void => ctx.runSweep(metadata, collectionSweep);
+  const sweepCollectionKeys = (metadata: CollectionMetadata): void => runSweep(metadata, collectionSweep);
   const scheduleCollectionSweep = (metadata: CollectionMetadata, yieldToTask: boolean): void =>
-    ctx.scheduleSweep(metadata, collectionSweep, yieldToTask);
+    scheduleSweep(metadata, collectionSweep, yieldToTask);
 
   // Shared by every collection proxy of this engine.
-  const normalize = (value: unknown): unknown => unwrap(value);
-  const wrapRead = <T>(value: T): T => wrap(value);
   const normalizeWeakKey = (value: unknown): unknown => {
     if (isObjectLike(value)) {
       const unwrapped = toRaw(value);
@@ -306,7 +291,7 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
       // arbitrary key would change native acceptance and identity semantics.
       return value;
     }
-    return normalize(value);
+    return unwrap(value);
   };
 
   function reactiveCollectionProxy(raw: object, kind: "Map" | "Set" | "WeakMap" | "WeakSet"): object {
@@ -319,13 +304,29 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
       objectValues: new WeakMap(),
       objectExistence: new WeakMap(),
       objectMembers: new WeakMap(),
-      weakValues: new WeakMap(),
-      weakExistence: new WeakMap(),
-      weakMembers: new WeakMap(),
       prunable: new Map(),
       prunableRevision: 0,
       methods: new Map(),
       proxy: undefined as unknown as object,
+    };
+    const weak = kind === "WeakMap" || kind === "WeakSet";
+    const keyed = kind === "Map" || kind === "WeakMap";
+    // The intrinsic prototype (`proxyFor` only hands out collections whose
+    // prototype is one of the four), so every wrapper below is shared across
+    // the four kinds: `native.has.call(target, key)` is the right method for each.
+    const native = Object.getPrototypeOf(raw) as Record<NativeMethod, Function>;
+    // The category a key's presence is tracked under: `has` of a Map, `has` of a Set.
+    const presence = keyed ? "existence" : "members";
+    // A weak collection only holds weak keys; any other key is left to the
+    // native method, which rejects it (or answers `false`).
+    const usable = (value: unknown): boolean => !weak || isWeakCollectionKey(value);
+    const trackKey = (category: "values" | "existence" | "members", value: unknown): void => {
+      if (shouldTrackDeepRead()) trackCollectionVersion(collectionVersion(metadata, category, value));
+    };
+    /** A key was added or removed: its presence changed, and for a Map its value. */
+    const notifyEntry = (value: unknown): void => {
+      if (keyed) notifyCollectionKey(metadata, "values", value);
+      notifyCollectionKey(metadata, presence, value);
     };
     // Lookups (`get`/`has`/`delete`) only need the identity a stored key would
     // have (see `lookupIdentity`). A carrier first answers with the entry it
@@ -341,24 +342,24 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
     // carrier into a second entry. Entries are per collection and only honored
     // while the stored clone is still a key/member of it.
     const carrierKeys = new WeakMap<object, object>();
-    const hasStoredKey = (key: unknown): boolean =>
-      kind === "Map" ? Map.prototype.has.call(raw, key) : Set.prototype.has.call(raw, key);
+    const hasStoredKey = (key: unknown): boolean => native.has.call(raw, key);
     const storedCarrierKey = (value: object): object | undefined => {
-      if (kind !== "Map" && kind !== "Set") return undefined;
       const stored = carrierKeys.get(value);
       return stored !== undefined && hasStoredKey(stored) ? stored : undefined;
     };
     // Writes validate a new key's whole graph, but a key that already identifies
     // an entry was validated when it was stored, so re-setting it stays O(1).
+    // (Weak collections never get here: they use `normalizeWeakKey`.)
     const normalizeWriteKey = (value: unknown): unknown => {
-      if (kind !== "Map" && kind !== "Set") return normalize(value);
       const existing = normalizeLookupKey(value);
       if (hasStoredKey(existing)) return existing;
-      const normalized = normalize(value);
+      const normalized = unwrap(value);
       if (isObjectLike(value) && normalized !== value && toRaw(value) === undefined)
         carrierKeys.set(value, normalized as object);
       return normalized;
     };
+    const lookupKey = weak ? normalizeWeakKey : normalizeLookupKey;
+    const writeKey = weak ? normalizeWeakKey : normalizeWriteKey;
     /**
      * Mirrors GetSetRecord so native Set methods observe `other` in spec order:
      * `size` is read, converted, and validated (NaN -> TypeError, negative ->
@@ -390,7 +391,7 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
         has(value: unknown): boolean {
           if (Reflect.apply(has, other, [value])) return true;
           if (!retryWithProxy) return false;
-          const reactive = wrapRead(value);
+          const reactive = wrap(value);
           return reactive !== value && Boolean(Reflect.apply(has, other, [reactive]));
         },
         keys(): Iterator<unknown> {
@@ -424,7 +425,6 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
     const trackAggregate = (name: "size" | "keysIteration" | "entriesIteration"): void => {
       if (shouldTrackDeepRead()) trackCollectionVersion(collectionAggregate(metadata, name));
     };
-    const batchWrite = ctx.batchUntracked;
     const memoMethod = <T extends Function>(key: PropertyKey, create: () => T): T => {
       let method = metadata.methods.get(key);
       if (method === undefined) metadata.methods.set(key, (method = create()));
@@ -432,7 +432,7 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
     };
     const proxy = new Proxy(raw, {
       get(target, key) {
-        if ((kind === "Map" && key === "size") || (kind === "Set" && key === "size")) {
+        if (!weak && key === "size") {
           trackAggregate("size");
           return Reflect.get(target, "size", target);
         }
@@ -441,217 +441,92 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
         const method = (target as unknown as Record<PropertyKey, unknown>)[key];
         if (typeof method !== "function") return Reflect.get(target, key, target);
 
-        if ((kind === "Map" || kind === "WeakMap") && key === "get")
+        if (keyed && key === "get")
           return memoMethod(key, () => (input: unknown) => {
-            const normalized = kind === "WeakMap" ? normalizeWeakKey(input) : normalizeLookupKey(input);
-            if (kind === "WeakMap") {
-              if (!isWeakCollectionKey(normalized)) return Reflect.apply(WeakMap.prototype.get, target, [normalized]);
-              if (shouldTrackDeepRead())
-                trackCollectionVersion(weakCollectionVersion(metadata, "weakValues", normalized as object));
-              return wrapRead(Reflect.apply(WeakMap.prototype.get, target, [normalized]));
-            }
-            if (shouldTrackDeepRead()) trackCollectionVersion(collectionVersion(metadata, "values", normalized));
-            return wrapRead(Map.prototype.get.call(target, normalized));
+            const normalized = lookupKey(input);
+            if (!usable(normalized)) return native.get.call(target, normalized);
+            trackKey("values", normalized);
+            return wrap(native.get.call(target, normalized));
           });
-        if ((kind === "Map" || kind === "WeakMap") && key === "has")
+        if (key === "has")
           return memoMethod(key, () => (input: unknown) => {
-            const normalized = kind === "WeakMap" ? normalizeWeakKey(input) : normalizeLookupKey(input);
-            if (kind === "WeakMap") {
-              if (!isWeakCollectionKey(normalized)) return Reflect.apply(WeakMap.prototype.has, target, [normalized]);
-              if (shouldTrackDeepRead())
-                trackCollectionVersion(weakCollectionVersion(metadata, "weakExistence", normalized as object));
-              return Reflect.apply(WeakMap.prototype.has, target, [normalized]);
-            }
-            if (shouldTrackDeepRead()) trackCollectionVersion(collectionVersion(metadata, "existence", normalized));
-            return Map.prototype.has.call(target, normalized);
+            const normalized = lookupKey(input);
+            if (usable(normalized)) trackKey(presence, normalized);
+            return native.has.call(target, normalized);
           });
-        if ((kind === "Map" && key === "set") || (kind === "WeakMap" && key === "set"))
+        if (key === (keyed ? "set" : "add"))
           return memoMethod(key, () => (inputKey: unknown, inputValue: unknown) => {
-            const normalizedKey = kind === "WeakMap" ? normalizeWeakKey(inputKey) : normalizeWriteKey(inputKey);
-            if (kind === "WeakMap" && !isWeakCollectionKey(normalizedKey))
-              return WeakMap.prototype.set.call(target, normalizedKey as object, normalize(inputValue));
-            const had =
-              kind === "Map"
-                ? Map.prototype.has.call(target, normalizedKey)
-                : WeakMap.prototype.has.call(target, normalizedKey as object);
-            const oldValue =
-              kind === "Map"
-                ? Map.prototype.get.call(target, normalizedKey)
-                : WeakMap.prototype.get.call(target, normalizedKey as object);
+            const normalizedKey = writeKey(inputKey);
+            if (!usable(normalizedKey))
+              return keyed
+                ? native.set.call(target, normalizedKey, unwrap(inputValue))
+                : native.add.call(target, normalizedKey);
+            const had = native.has.call(target, normalizedKey);
+            const oldValue = keyed ? native.get.call(target, normalizedKey) : undefined;
             // Re-storing the very value an entry already holds needs no revalidation.
             const normalizedValue =
-              had && isObjectLike(inputValue) && Object.is(oldValue, inputValue) ? oldValue : normalize(inputValue);
+              !keyed || (had && isObjectLike(inputValue) && Object.is(oldValue, inputValue))
+                ? oldValue
+                : unwrap(inputValue);
             batchWrite(() => {
-              if (kind === "Map") Map.prototype.set.call(target, normalizedKey, normalizedValue);
-              else WeakMap.prototype.set.call(target, normalizedKey as object, normalizedValue);
+              if (keyed) native.set.call(target, normalizedKey, normalizedValue);
+              else native.add.call(target, normalizedKey);
               if (!had) {
-                if (kind === "Map") {
-                  notifyCollectionKey(metadata, "values", normalizedKey);
-                  notifyCollectionKey(metadata, "existence", normalizedKey);
-                  notifyStructure(metadata);
-                } else {
-                  notifyWeakCollectionKey(metadata, "weakValues", normalizedKey);
-                  notifyWeakCollectionKey(metadata, "weakExistence", normalizedKey);
-                }
+                notifyEntry(normalizedKey);
+                notifyStructure(metadata);
               } else if (!Object.is(oldValue, normalizedValue)) {
-                if (kind === "Map") {
-                  notifyCollectionKey(metadata, "values", normalizedKey);
-                  const entries = metadata.entriesIteration;
-                  if (entries !== undefined) entries.value += 1;
-                } else {
-                  notifyWeakCollectionKey(metadata, "weakValues", normalizedKey);
-                }
+                notifyCollectionKey(metadata, "values", normalizedKey);
+                const entries = metadata.entriesIteration;
+                if (entries !== undefined) entries.value += 1;
               }
             });
             sweepCollectionKeys(metadata);
             return proxy;
           });
-        if ((kind === "Map" || kind === "WeakMap") && key === "delete")
+        if (key === "delete")
           return memoMethod(key, () => (input: unknown) => {
-            const normalized = kind === "WeakMap" ? normalizeWeakKey(input) : normalizeLookupKey(input);
-            const had =
-              kind === "Map"
-                ? Map.prototype.has.call(target, normalized)
-                : WeakMap.prototype.has.call(target, normalized as object);
-            if (!had) return false;
+            const normalized = lookupKey(input);
+            if (!native.has.call(target, normalized)) return false;
             batchWrite(() => {
-              if (kind === "Map") Map.prototype.delete.call(target, normalized);
-              else WeakMap.prototype.delete.call(target, normalized as object);
-              if (kind === "Map") {
-                notifyCollectionKey(metadata, "values", normalized);
-                notifyCollectionKey(metadata, "existence", normalized);
-                notifyStructure(metadata);
-              } else {
-                notifyWeakCollectionKey(metadata, "weakValues", normalized);
-                notifyWeakCollectionKey(metadata, "weakExistence", normalized);
-              }
+              native.delete.call(target, normalized);
+              notifyEntry(normalized);
+              notifyStructure(metadata);
             });
             sweepCollectionKeys(metadata);
             return true;
           });
-        if ((kind === "Map" || kind === "Set") && key === "clear")
+        if (!weak && key === "clear")
           return memoMethod(key, () => () => {
-            if ((kind === "Map" ? (target as Map<unknown, unknown>).size : (target as Set<unknown>).size) === 0)
-              return undefined;
+            if ((target as Map<unknown, unknown>).size === 0) return undefined;
             batchWrite(() => {
-              if (kind === "Map") {
-                for (const item of Map.prototype.keys.call(target) as IterableIterator<unknown>) {
-                  notifyCollectionKey(metadata, "values", item);
-                  notifyCollectionKey(metadata, "existence", item);
-                }
-                Map.prototype.clear.call(target);
-              } else {
-                for (const item of Set.prototype.values.call(target) as IterableIterator<unknown>) {
-                  notifyCollectionKey(metadata, "members", item);
-                }
-                Set.prototype.clear.call(target);
-              }
+              for (const item of native[keyed ? "keys" : "values"].call(target) as IterableIterator<unknown>)
+                notifyEntry(item);
+              native.clear.call(target);
               notifyStructure(metadata);
             });
             sweepCollectionKeys(metadata);
             return undefined;
           });
-        if ((kind === "Set" || kind === "WeakSet") && key === "has")
-          return memoMethod(key, () => (input: unknown) => {
-            const normalized = kind === "WeakSet" ? normalizeWeakKey(input) : normalizeLookupKey(input);
-            if (kind === "WeakSet") {
-              if (!isWeakCollectionKey(normalized)) return Reflect.apply(WeakSet.prototype.has, target, [normalized]);
-              if (shouldTrackDeepRead())
-                trackCollectionVersion(weakCollectionVersion(metadata, "weakMembers", normalized as object));
-              return Reflect.apply(WeakSet.prototype.has, target, [normalized]);
-            }
-            if (shouldTrackDeepRead()) trackCollectionVersion(collectionVersion(metadata, "members", normalized));
-            return Set.prototype.has.call(target, normalized);
-          });
-        if ((kind === "Set" || kind === "WeakSet") && key === "add")
-          return memoMethod(key, () => (input: unknown) => {
-            const normalized = kind === "WeakSet" ? normalizeWeakKey(input) : normalizeWriteKey(input);
-            if (kind === "WeakSet" && !isWeakCollectionKey(normalized))
-              return WeakSet.prototype.add.call(target, normalized as object);
-            const had =
-              kind === "Set"
-                ? Set.prototype.has.call(target, normalized)
-                : WeakSet.prototype.has.call(target, normalized as object);
-            batchWrite(() => {
-              if (kind === "Set") Set.prototype.add.call(target, normalized);
-              else WeakSet.prototype.add.call(target, normalized as object);
-              if (!had) {
-                if (kind === "Set") {
-                  notifyCollectionKey(metadata, "members", normalized);
-                  notifyStructure(metadata);
-                } else {
-                  notifyWeakCollectionKey(metadata, "weakMembers", normalized);
-                }
-              }
-            });
-            sweepCollectionKeys(metadata);
-            return proxy;
-          });
-        if ((kind === "Set" || kind === "WeakSet") && key === "delete")
-          return memoMethod(key, () => (input: unknown) => {
-            const normalized = kind === "WeakSet" ? normalizeWeakKey(input) : normalizeLookupKey(input);
-            const had =
-              kind === "Set"
-                ? Set.prototype.has.call(target, normalized)
-                : WeakSet.prototype.has.call(target, normalized as object);
-            if (!had) return false;
-            batchWrite(() => {
-              if (kind === "Set") Set.prototype.delete.call(target, normalized);
-              else WeakSet.prototype.delete.call(target, normalized as object);
-              if (kind === "Set") {
-                notifyCollectionKey(metadata, "members", normalized);
-                notifyStructure(metadata);
-              } else {
-                notifyWeakCollectionKey(metadata, "weakMembers", normalized);
-              }
-            });
-            sweepCollectionKeys(metadata);
-            return true;
-          });
-
-        if (kind === "Map" && (key === "keys" || key === "values" || key === "entries" || key === Symbol.iterator))
+        if (!weak && (key === "keys" || key === "values" || key === "entries" || key === Symbol.iterator))
           return memoMethod(key, () => () => {
-            trackAggregate(key === "keys" ? "keysIteration" : "entriesIteration");
-            const iterator =
-              key === "keys"
-                ? Map.prototype.keys.call(target)
-                : key === "values"
-                  ? Map.prototype.values.call(target)
-                  : Map.prototype.entries.call(target);
-            const convert =
-              key === "entries" || key === Symbol.iterator
-                ? (item: unknown) => {
-                    const pair = item as [unknown, unknown];
-                    return [wrapRead(pair[0]), wrapRead(pair[1])];
-                  }
-                : (item: unknown) => wrapRead(item);
-            return wrapIterator(iterator as Iterator<unknown>, convert, "Map Iterator");
+            trackAggregate(keyed && key === "keys" ? "keysIteration" : "entriesIteration");
+            return wrapIterator(
+              native[typeof key === "symbol" ? (keyed ? "entries" : "values") : key].call(target),
+              key === "entries" || (keyed && key === Symbol.iterator)
+                ? (item: unknown) => [wrap((item as unknown[])[0]), wrap((item as unknown[])[1])]
+                : wrap,
+              kind + " Iterator",
+            );
           });
-        if (kind === "Set" && (key === "keys" || key === "values" || key === "entries" || key === Symbol.iterator))
-          return memoMethod(key, () => () => {
-            trackAggregate("entriesIteration");
-            const iterator = key === "entries" ? Set.prototype.entries.call(target) : Set.prototype.values.call(target);
-            const convert =
-              key === "entries"
-                ? (item: unknown) => {
-                    const pair = item as [unknown, unknown];
-                    const value = wrapRead(pair[0]);
-                    return [value, value];
-                  }
-                : (item: unknown) => wrapRead(item);
-            return wrapIterator(iterator as Iterator<unknown>, convert, "Set Iterator");
-          });
-        if ((kind === "Map" || kind === "Set") && key === "forEach")
+        if (!weak && key === "forEach")
           return memoMethod(
             key,
             () => (callback: (value: unknown, key: unknown, collection: object) => void, thisArg?: unknown) => {
               if (typeof callback !== "function") throw new TypeError("callback must be a function");
               trackAggregate("entriesIteration");
-              const native = kind === "Map" ? Map.prototype.forEach : Set.prototype.forEach;
-              return Reflect.apply(native, target, [
-                (value: unknown, entryKey: unknown) =>
-                  Reflect.apply(callback, thisArg, [wrapRead(value), wrapRead(entryKey), proxy]),
-              ]);
+              return native.forEach.call(target, (value: unknown, entryKey: unknown) =>
+                Reflect.apply(callback, thisArg, [wrap(value), wrap(entryKey), proxy]),
+              );
             },
           );
         if (
@@ -687,10 +562,10 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
               const fromReactive = isObjectLike(other) && toRaw(other) !== undefined;
               const wrapped = new Set<unknown>();
               for (const member of Set.prototype.values.call(result) as IterableIterator<unknown>) {
-                if (Set.prototype.has.call(target, member)) wrapped.add(wrapRead(member));
+                if (Set.prototype.has.call(target, member)) wrapped.add(wrap(member));
                 else {
                   const original = origins.has(member) ? origins.get(member) : member;
-                  wrapped.add(fromReactive ? wrapRead(original) : original);
+                  wrapped.add(fromReactive ? wrap(original) : original);
                 }
               }
               return wrapped;
@@ -699,27 +574,27 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
         // Map upsert methods, where the engine has them: compose them from the
         // reactive `has`/`get`/`set` so reads are tracked and inserts notify.
         // Calling the native method on the raw target would bypass both.
-        if ((kind === "Map" || kind === "WeakMap") && key === "getOrInsert")
+        if (keyed && key === "getOrInsert")
           return memoMethod(key, () => (entryKey: unknown, value: unknown) => {
             const map = proxy as Map<unknown, unknown>;
             if (!map.has(entryKey)) map.set(entryKey, value);
             return map.get(entryKey);
           });
-        if ((kind === "Map" || kind === "WeakMap") && key === "getOrInsertComputed")
+        if (keyed && key === "getOrInsertComputed")
           return memoMethod(key, () => (entryKey: unknown, callback: unknown) => {
             // Spec order: a WeakMap rejects an unusable key before anything else,
             // then the callback must be callable; a Map canonicalizes -0 to +0
             // before the callback sees the key.
-            if (kind === "WeakMap" && !isWeakCollectionKey(normalizeWeakKey(entryKey)))
+            if (weak && !isWeakCollectionKey(normalizeWeakKey(entryKey)))
               throw new TypeError("Invalid value used as weak map key");
             if (typeof callback !== "function") throw new TypeError("getOrInsertComputed callback must be a function");
             const map = proxy as Map<unknown, unknown>;
-            const canonicalKey = kind === "Map" && Object.is(entryKey, -0) ? 0 : entryKey;
+            const canonicalKey = !weak && Object.is(entryKey, -0) ? 0 : entryKey;
             if (map.has(canonicalKey)) return map.get(canonicalKey);
             map.set(canonicalKey, Reflect.apply(callback, undefined, [canonicalKey]));
             return map.get(canonicalKey);
           });
-        if ((kind === "Map" || kind === "WeakMap") && key === "emplace")
+        if (keyed && key === "emplace")
           return memoMethod(key, () => () => {
             throw collectionError("reactive collections do not support emplace; use getOrInsert or has/get/set");
           });
@@ -747,36 +622,18 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
     return proxy;
   }
 
-  /** Primitive collection keys that still retain version metadata. */
-  function inspectCollectionMetadata(value: object):
-    | {
-        values: unknown[];
-        existence: unknown[];
-        members: unknown[];
-      }
-    | undefined {
-    const metadata = reactiveCollections.get(toRaw(value) ?? value);
-    if (metadata === undefined) return undefined;
-    return {
-      values: [...metadata.values.keys()],
-      existence: [...metadata.existence.keys()],
-      members: [...metadata.members.keys()],
-    };
-  }
-
   function proxyFor(raw: object): object {
     const kind =
       raw instanceof Map ? "Map" : raw instanceof Set ? "Set" : raw instanceof WeakMap ? "WeakMap" : "WeakSet";
     return reactiveCollectionProxy(raw, kind);
   }
 
-  support = {
-    kindOf: getNativeCollectionKind,
-    isStandard: isStandardCollection,
-    isStandardPrototype: isStandardCollectionPrototype,
-    assertReactive: assertReactiveCollection,
+  support = [
+    isStandardCollection,
+    isStandardCollectionPrototype,
+    assertReactiveCollection,
     proxyFor,
-    inspect: inspectCollectionMetadata,
-  };
+    reactiveCollections,
+  ];
   return support;
 }

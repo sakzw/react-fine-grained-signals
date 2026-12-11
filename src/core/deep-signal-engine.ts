@@ -1,5 +1,4 @@
 import { delegateSubscription } from "./readable-subscription.js";
-import { hasActiveRenderCollector } from "./render-tracking.js";
 import { SIGNAL_BRAND } from "./signal-brand.js";
 
 export interface DeepSignalSource<T> {
@@ -46,20 +45,38 @@ export interface DeepSignalRuntimeAdapter {
  */
 export type CollectionKind = "Map" | "Set" | "WeakMap" | "WeakSet";
 
-export interface CollectionSupport {
-  /**
-   * The brand of a standard collection, including one from another realm or
-   * one whose prototype chain still reaches a collection prototype. See
-   * `collectionKindOf` for the replaced-prototype cases it does not detect.
-   */
-  kindOf(value: unknown): CollectionKind | undefined;
-  isStandard(value: unknown): boolean;
-  /** `isStandard` for a value already known not to be plain data. */
-  isStandardPrototype(value: object): boolean;
-  assertReactive(value: object): void;
-  proxyFor(raw: object): object;
-  inspect(value: object): { values: unknown[]; existence: unknown[]; members: unknown[] } | undefined;
+/** The per-key version maps of a deep proxy, which the test-only inspectors list. */
+export interface DeepMetadataKeys {
+  properties: Map<PropertyKey, unknown>;
+  existence: Map<PropertyKey, unknown>;
 }
+
+/** The primitive-key version maps of a reactive collection, which the test-only inspector lists. */
+export interface CollectionMetadataKeys {
+  values: Map<unknown, unknown>;
+  existence: Map<unknown, unknown>;
+  members: Map<unknown, unknown>;
+}
+
+/**
+ * What the collection module hands back to the engine, as a tuple: a record
+ * keeps every field name in the bundle, so the engine reads it by position
+ * through the `SUPPORT_*` indices below.
+ */
+export type CollectionSupport = readonly [
+  isStandard: (value: unknown) => boolean,
+  /** `isStandard` for a value already known not to be plain data. */
+  isStandardPrototype: (value: object) => boolean,
+  assertReactive: (value: object) => void,
+  proxyFor: (raw: object) => object,
+  /** Handle for the test-only inspector; see `inspectCollectionMetadata`. */
+  reactiveCollections: WeakMap<object, CollectionMetadataKeys>,
+];
+const SUPPORT_IS_STANDARD = 0;
+const SUPPORT_IS_STANDARD_PROTOTYPE = 1;
+const SUPPORT_ASSERT_REACTIVE = 2;
+const SUPPORT_PROXY_FOR = 3;
+const SUPPORT_REACTIVE_COLLECTIONS = 4;
 
 /**
  * The state a chunked sweep keeps between timer turns, on the metadata object
@@ -84,30 +101,28 @@ export interface SweepPlan<M extends SweepState> {
   finish?(metadata: M): void;
 }
 
-/** Engine internals the collection module builds on. */
-export interface CollectionContext {
-  readonly adapter: DeepSignalRuntimeAdapter;
+/** Engine internals the collection module builds on, as a tuple for the same reason as `CollectionSupport`. */
+export type CollectionContext = readonly [
+  adapter: DeepSignalRuntimeAdapter,
   /** How every deep write notifies: batched, and without subscribing the running effect. */
-  batchUntracked<T>(callback: () => T): T;
-  shouldTrackDeepRead(): boolean;
-  toRaw(value: unknown): object | undefined;
-  readonly proxyToRaw: WeakMap<object, object>;
-  lookupIdentity(value: object, support: CollectionSupport | undefined): unknown;
-  collectionKindOf(value: unknown): CollectionKind | undefined;
-  runSweep<M extends SweepState>(metadata: M, plan: SweepPlan<M>, settled?: boolean): void;
-  scheduleSweep<M extends SweepState>(metadata: M, plan: SweepPlan<M>, yieldToTask: boolean): void;
-  isPlainObjectOrArray(value: unknown): value is object;
-  prepareDeepValue<T>(value: T, support: CollectionSupport | undefined): T;
-  wrap<T>(value: T, support: CollectionSupport | undefined): T;
-}
+  batchUntracked: <T>(callback: () => T) => T,
+  shouldTrackDeepRead: () => boolean,
+  toRaw: (value: unknown) => object | undefined,
+  proxyToRaw: WeakMap<object, object>,
+  lookupIdentity: (value: object, support: CollectionSupport | undefined) => unknown,
+  collectionKindOf: (value: unknown) => CollectionKind | undefined,
+  runSweep: <M extends SweepState>(metadata: M, plan: SweepPlan<M>, settled?: boolean) => void,
+  scheduleSweep: <M extends SweepState>(metadata: M, plan: SweepPlan<M>, yieldToTask: boolean) => void,
+  isPlainObjectOrArray: (value: unknown) => value is object,
+  prepareDeepValue: <T>(value: T, support: CollectionSupport | undefined) => T,
+  wrap: <T>(value: T, support: CollectionSupport | undefined) => T,
+];
 
 interface PropertyMetadata extends SweepState {
   /** The mode this object was first wrapped in; `undefined` is plain `deepSignal`. */
   support: CollectionSupport | undefined;
   properties: Map<PropertyKey, VersionSignal>;
   existence: Map<PropertyKey, VersionSignal>;
-  propertyIndices: Set<number>;
-  existenceIndices: Set<number>;
   iteration?: DeepSignalSource<number>;
   arrayMethods: Map<PropertyKey, { method: (...args: unknown[]) => unknown; wrapper: (...args: unknown[]) => unknown }>;
   prunable?: Set<PropertyKey> | undefined;
@@ -177,12 +192,21 @@ const notifyIteration = (metadata: PropertyMetadata): void => {
   if (metadata.iteration !== undefined) metadata.iteration.value += 1;
 };
 
+/** The four standard collections, each constructor named like its `CollectionKind`. */
+const COLLECTION_CONSTRUCTORS = [Map, Set, WeakMap, WeakSet] as unknown as readonly {
+  readonly name: CollectionKind;
+  readonly prototype: { readonly has: Function };
+  new (): object;
+}[];
+
 /** `collectionKindOf` for a value already known not to be plain data. */
 function nonPlainCollectionKind(value: object): CollectionKind | undefined {
-  if ((value as object) instanceof Map) return "Map";
-  if ((value as object) instanceof Set) return "Set";
-  if ((value as object) instanceof WeakMap) return "WeakMap";
-  if ((value as object) instanceof WeakSet) return "WeakSet";
+  // Runs on every read of a collection through a proxy, so the four checks
+  // stay static: a loop over the constructors measured slower.
+  if (value instanceof Map) return "Map";
+  if (value instanceof Set) return "Set";
+  if (value instanceof WeakMap) return "WeakMap";
+  if (value instanceof WeakSet) return "WeakSet";
   // What remains for the throwing brand probes is a collection from another
   // realm or one whose prototype was replaced. A chain that reaches this
   // realm's Object.prototype without passing a collection prototype (Dates,
@@ -192,31 +216,30 @@ function nonPlainCollectionKind(value: object): CollectionKind | undefined {
     if (prototype === Object.prototype) return undefined;
   }
   const probe = {};
-  try {
-    Map.prototype.has.call(value, probe);
-    return "Map";
-  } catch {
-    /* try next brand */
-  }
-  try {
-    Set.prototype.has.call(value, probe);
-    return "Set";
-  } catch {
-    /* try next brand */
-  }
-  try {
-    WeakMap.prototype.has.call(value, probe);
-    return "WeakMap";
-  } catch {
-    /* try next brand */
-  }
-  try {
-    WeakSet.prototype.has.call(value, probe);
-    return "WeakSet";
-  } catch {
-    /* not a collection */
+  for (const collection of COLLECTION_CONSTRUCTORS) {
+    try {
+      collection.prototype.has.call(value, probe);
+      return collection.name;
+    } catch {
+      /* try next brand */
+    }
   }
   return undefined;
+}
+
+// Inherited members of the two prototypes a deep-signal target can have.
+// Reading one of these through the proxy (`list.map`, `list[Symbol.iterator]`,
+// `state.constructor`, ...) used to mint a permanent version signal for a key
+// that can never change, so a single `.map()` per render leaked one entry per
+// method name for the lifetime of the page. They are only skipped while the
+// key is *not* an own property, so a real data property named `map` or
+// `toString` — and an array's own `length` — stays fully reactive, and a
+// null-prototype object (which inherits nothing) is never affected.
+// `key in target` finds exactly those members for such a target; an array
+// with another prototype (a subclass) is left to the per-key path.
+function hasBuiltinPrototype(target: object): boolean {
+  const prototype = Object.getPrototypeOf(target) as object | null;
+  return prototype === Object.prototype || prototype === Array.prototype;
 }
 
 function modeError(): TypeError {
@@ -260,7 +283,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       markSpeculativeDeepRead();
       return false;
     }
-    return adapter.hasActiveSubscriber() || hasActiveRenderCollector();
+    return adapter.hasActiveSubscriber();
   }
 
   /**
@@ -370,8 +393,8 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
   function assertRootValue(value: unknown, support: CollectionSupport | undefined): asserts value is object {
     if (isPlainObjectOrArray(value)) return;
     if (support !== undefined) {
-      if (support.isStandard(value)) {
-        support.assertReactive(value as object);
+      if (support[SUPPORT_IS_STANDARD](value)) {
+        support[SUPPORT_ASSERT_REACTIVE](value as object);
         return;
       }
       throw new TypeError(
@@ -442,7 +465,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
 
       const plain = isPlainObjectOrArray(raw);
       const kind = plain ? undefined : nonPlainCollectionKind(raw);
-      if (kind !== undefined && !insideOpaque && support !== undefined && !support.isStandard(raw)) {
+      if (kind !== undefined && !insideOpaque && support !== undefined && !support[SUPPORT_IS_STANDARD](raw)) {
         throw deepError(support, "collections require same-realm standard collections");
       }
 
@@ -452,7 +475,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       // collection from another realm too.
       if (kind === "Map" || kind === "Set") {
         const opaque = insideOpaque || support === undefined;
-        if (!opaque) support.assertReactive(raw);
+        if (!opaque) support[SUPPORT_ASSERT_REACTIVE](raw);
         const inspect = (entry: unknown, key: unknown) => {
           if (kind === "Map" && isObjectLike(key)) pending.push({ value: key, insideOpaque: opaque });
           if (isObjectLike(entry)) pending.push({ value: entry, insideOpaque: opaque });
@@ -462,7 +485,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
         continue;
       }
       if (kind !== undefined) {
-        if (!insideOpaque && support !== undefined) support.assertReactive(raw);
+        if (!insideOpaque && support !== undefined) support[SUPPORT_ASSERT_REACTIVE](raw);
         continue;
       }
       if (!plain) {
@@ -730,28 +753,6 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     return prepareDeepValue(value, support);
   };
 
-  // Inherited members of the two prototypes a deep-signal target can have.
-  // Reading one of these through the proxy (`list.map`, `list[Symbol.iterator]`,
-  // `state.constructor`, ...) used to mint a permanent version signal for a key
-  // that can never change, so a single `.map()` per render leaked one entry per
-  // method name for the lifetime of the page. They are only skipped while the
-  // key is *not* an own property, so a real data property named `map` or
-  // `toString` — and an array's own `length` — stays fully reactive, and a
-  // null-prototype object (which inherits nothing) is never affected.
-  const OBJECT_PROTOTYPE_KEYS: ReadonlySet<PropertyKey> = new Set(Reflect.ownKeys(Object.prototype));
-  const ARRAY_PROTOTYPE_KEYS: ReadonlySet<PropertyKey> = new Set([
-    ...Reflect.ownKeys(Object.prototype),
-    ...Reflect.ownKeys(Array.prototype),
-  ]);
-
-  const isInheritedPrototypeMember = (target: object, key: PropertyKey): boolean => {
-    if (Object.prototype.hasOwnProperty.call(target, key)) return false;
-    const prototype = Object.getPrototypeOf(target) as object | null;
-    if (prototype === Object.prototype) return OBJECT_PROTOTYPE_KEYS.has(key);
-    if (prototype === Array.prototype) return ARRAY_PROTOTYPE_KEYS.has(key);
-    return false;
-  };
-
   const getVersion = (
     metadata: PropertyMetadata,
     target: object,
@@ -774,11 +775,11 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     metadata: PropertyMetadata,
     target: object,
     versions: Map<PropertyKey, VersionSignal>,
-    indices: Set<number>,
     key: PropertyKey,
   ): void => {
     if (!shouldTrackDeepRead()) return;
-    if (isInheritedPrototypeMember(target, key)) {
+    const own = Object.prototype.hasOwnProperty.call(target, key);
+    if (!own && key in target && hasBuiltinPrototype(target)) {
       // An inherited member can only change by becoming (or ceasing to be) an
       // own property, which is exactly what the iteration version reports.
       // Plain objects subscribe to that, so dictionary-style state keyed by
@@ -789,7 +790,6 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       if (!Array.isArray(target)) trackIterationOf(metadata);
       return;
     }
-    if (isArrayIndex(key)) indices.add(Number(key));
     const version = getVersion(metadata, target, versions, key);
     // Records that something reactive depends on this key right now, which is
     // what keeps `sweepPrunedKeys` from dropping it out from under a subscriber.
@@ -798,7 +798,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     // Missing properties have no mutation that will naturally enqueue them
     // for cleanup. Keep them on the same bounded pruning path as removed
     // properties, then inspect them after this render/effect turn has settled.
-    if (!Object.prototype.hasOwnProperty.call(target, key)) {
+    if (!own) {
       queuePrunable(metadata, key);
       schedulePropertySweep(metadata);
     }
@@ -918,14 +918,11 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       // Each version is dropped on its own, as the collection sweep does: a
       // settled release retires a version, so one kept only because its sibling
       // is still linked would be retired again on every later sweep.
-      const index = isArrayIndex(key) ? Number(key) : undefined;
       if (metadata.properties.has(key) && release(metadata.properties.get(key))) {
         metadata.properties.delete(key);
-        if (index !== undefined) metadata.propertyIndices.delete(index);
       }
       if (metadata.existence.has(key) && release(metadata.existence.get(key))) {
         metadata.existence.delete(key);
-        if (index !== undefined) metadata.existenceIndices.delete(index);
       }
       if (!metadata.properties.has(key) && !metadata.existence.has(key)) metadata.prunable!.delete(key);
     },
@@ -947,11 +944,12 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
   };
 
   const notifyTruncatedIndices = (metadata: PropertyMetadata, currentLength: number, oldLength: number): void => {
-    const truncatedCount = oldLength - currentLength;
-    const trackedCount = metadata.propertyIndices.size + metadata.existenceIndices.size;
+    // Every tracked version key, "length" included, bounds the work: a small
+    // truncation visits each removed index, a large one only the tracked keys.
+    const trackedCount = metadata.properties.size + metadata.existence.size;
     if (trackedCount === 0) return;
 
-    if (truncatedCount <= trackedCount) {
+    if (oldLength - currentLength <= trackedCount) {
       for (let index = currentLength; index < oldLength; index++) {
         const key = String(index);
         notify(metadata.properties, key);
@@ -960,18 +958,12 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       }
       return;
     }
-    for (const index of metadata.propertyIndices) {
-      if (index >= currentLength && index < oldLength) {
-        const key = String(index);
-        notify(metadata.properties, key);
-        markPrunable(metadata, key);
-      }
-    }
-    for (const index of metadata.existenceIndices) {
-      if (index >= currentLength && index < oldLength) {
-        const key = String(index);
-        notify(metadata.existence, key);
-        markPrunable(metadata, key);
+    for (const versions of [metadata.properties, metadata.existence]) {
+      for (const key of versions.keys()) {
+        if (isArrayIndex(key) && +key >= currentLength && +key < oldLength) {
+          notify(versions, key);
+          markPrunable(metadata, key);
+        }
       }
     }
   };
@@ -993,8 +985,8 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     // Plain data first: it is the common case, and testing it once also
     // answers the collection check below for every non-plain value.
     if (!isPlainObjectOrArray(rawValue)) {
-      if (support === undefined || !support.isStandardPrototype(rawValue)) return rawValue;
-      return support.proxyFor(rawValue) as T;
+      if (support === undefined || !support[SUPPORT_IS_STANDARD_PROTOTYPE](rawValue)) return rawValue;
+      return support[SUPPORT_PROXY_FOR](rawValue) as T;
     }
     assertExtensible(rawValue, support);
 
@@ -1009,8 +1001,6 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       support,
       properties: new Map(),
       existence: new Map(),
-      propertyIndices: new Set(),
-      existenceIndices: new Set(),
       arrayMethods: new Map(),
       proxy: undefined as unknown as object,
     };
@@ -1025,7 +1015,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
         if (key === SIGNAL_BRAND && !Object.prototype.hasOwnProperty.call(target, key)) {
           return undefined;
         }
-        track(metadata, target, metadata.properties, metadata.propertyIndices, key);
+        track(metadata, target, metadata.properties, key);
         const result = Reflect.get(target, key, receiver);
 
         if (Array.isArray(target) && ARRAY_MUTATORS.has(key) && typeof result === "function") {
@@ -1175,7 +1165,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
         // (`Object.getOwnPropertyDescriptor(state, key).value`) does not re-run
         // on value changes. The value is still wrapped so no raw nested object
         // escapes through `Object.getOwnPropertyDescriptors`.
-        track(metadata, target, metadata.existence, metadata.existenceIndices, key);
+        track(metadata, target, metadata.existence, key);
         const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
         if (descriptor === undefined || !("value" in descriptor)) return descriptor;
 
@@ -1197,7 +1187,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       },
 
       has(target, key) {
-        track(metadata, target, metadata.existence, metadata.existenceIndices, key);
+        track(metadata, target, metadata.existence, key);
         return Reflect.has(target, key);
       },
 
@@ -1250,31 +1240,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     }
   }
 
-  /**
-   * Reports the per-key reactive metadata currently retained for a deep proxy
-   * (or for the raw object behind it). Exposed for this package's own tests
-   * only — it is deliberately absent from every published entry point, and the
-   * shape it returns is internal detail, not API.
-   */
-  function inspectDeepSignalMetadata(value: object):
-    | {
-        properties: PropertyKey[];
-        existence: PropertyKey[];
-        propertyIndices: number[];
-        existenceIndices: number[];
-      }
-    | undefined {
-    const metadata = rawToMetadata.get(toRaw(value) ?? value);
-    if (metadata === undefined) return undefined;
-    return {
-      properties: [...metadata.properties.keys()],
-      existence: [...metadata.existence.keys()],
-      propertyIndices: [...metadata.propertyIndices],
-      existenceIndices: [...metadata.existenceIndices],
-    };
-  }
-
-  const collectionContext: CollectionContext = {
+  const collectionContext: CollectionContext = [
     adapter,
     batchUntracked,
     shouldTrackDeepRead,
@@ -1287,12 +1253,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     isPlainObjectOrArray,
     prepareDeepValue,
     wrap,
-  };
-
-  /** Primitive collection keys that still retain version metadata. */
-  function inspectCollectionMetadata(value: object) {
-    return collectionSupport?.inspect(toRaw(value) ?? value);
-  }
+  ];
 
   /**
    * Creates a signal that lazily tracks nested plain-object and array reads.
@@ -1328,5 +1289,14 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     adapter.registerDeepSignal?.(result);
     return result;
   }
-  return { deepSignal, deepCollectionSignal, inspectDeepSignalMetadata, inspectCollectionMetadata };
+  // `rawToMetadata`, `proxyToRaw` and `getCollectionMetadata` are handles for
+  // the test-only inspectors in deep-signal.ts. Those build their reports
+  // outside the factory, so a bundle that never calls them drops them.
+  return {
+    deepSignal,
+    deepCollectionSignal,
+    rawToMetadata: rawToMetadata as WeakMap<object, DeepMetadataKeys>,
+    proxyToRaw,
+    getCollectionMetadata: () => collectionSupport?.[SUPPORT_REACTIVE_COLLECTIONS],
+  };
 }
