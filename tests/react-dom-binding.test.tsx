@@ -452,7 +452,7 @@ describe("Direct DOM binding", () => {
 
     render(jsx("div", { "aria-label": "unsupported disabled host", disabled }, undefined));
     const host = screen.getByLabelText("unsupported disabled host");
-    expect(host.getAttribute("disabled")).toBe("true");
+    expect(host.getAttribute("disabled")).toBe("");
 
     act(() => {
       disabled.value = false;

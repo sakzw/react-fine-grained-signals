@@ -186,70 +186,16 @@ function readInitialValue(source: ReadonlySignal<unknown>, kind: BindingKind): u
 }
 
 /**
- * Per-binding "already reported this episode" latch for `readBoundSignal`.
- * Owned by the same closure that already holds a binding's other local state
- * (`previousKeys`, `composing`, ...) — never module-level — so two bindings
- * failing independently each still get their own first-failure log instead of
- * one silencing the other.
+ * Containment for a direct binding's reads. A `computed()` whose getter throws
+ * rethrows that error on every read, so a read can fail after the binding is
+ * mounted. Every failure is reported by `notifyListener` (the
+ * `console.error(message, { cause })` shape) and skips the DOM write, leaving
+ * the DOM at its last successful value. Subscription callbacks already run
+ * inside `notifyListener`; the reads below happen in timers, a MutationObserver
+ * callback or native listeners, so each is routed through it here.
  */
-type FailureEpisode = { hasReported: boolean };
-
-/**
- * Reads a signal on behalf of one of this module's direct DOM bindings (see
- * the module doc: these write straight to the DOM from a subscription mounted
- * alongside the element's ref, bypassing React's render, so the owning
- * component never re-renders). A `computed()` whose getter throws caches and
- * rethrows that error on every read (see `updateComputed` in
- * src/core/alien-derived-runtime-core.mts) —
- * if `source` is such a computed and it starts failing after the binding is
- * already mounted, an unguarded read here could throw from the subscription's
- * update callback while processing the write. The direct watcher contains
- * computed dirty-check errors, but this binding read is a separate operation;
- * catching it here also keeps the structural-readable effect fallback local.
- *
- * Catching here keeps a failure local to this one binding: the DOM write for
- * this cycle is skipped (the DOM is left at its last successful value) and
- * the failure is reported with `console.error(message, { cause: error })` —
- * assert against `mock.calls[i][1].cause` in tests, the same shape used by
- * `effect()`'s failure report (`reportFailure` in
- * src/core/alien-derived-runtime-core.mts) and by `render-tracking.ts`. Reporting is intentional here too: a direct binding
- * has no Error Boundary or other surface to fall back on, and silence would
- * mean a binding that mysteriously stops updating with zero trace.
- *
- * Reported at most once per contiguous run of failures ("episode"): `episode`
- * latches after the first report and is cleared the moment a read next
- * succeeds, so a later, distinct failure episode logs again. This keeps a
- * `computed()` that fails on every keystroke from spamming one `console.error`
- * per keystroke.
- */
-function readBoundSignal<T>(read: () => T, episode: FailureEpisode): { ok: true; value: T } | { ok: false } {
-  try {
-    const value = read();
-    episode.hasReported = false;
-    return { ok: true, value };
-  } catch (error) {
-    if (!episode.hasReported) {
-      episode.hasReported = true;
-      console.error(
-        "react-fine-grained-signals: a direct signal binding's read threw; skipping this update and leaving the DOM at its last value.",
-        { cause: error },
-      );
-    }
-    return { ok: false };
-  }
-}
-
-/**
- * Reads via `readBoundSignal` and, on success, hands the value to `apply`; a
- * failed read is already reported by `readBoundSignal`, so this just skips
- * the write. Shared by every read-and-apply call site below, including the
- * one that isn't itself a subscription callback — the MutationObserver-triggered
- * re-apply in `bindSelectValue`, which reads outside the reactive graph via
- * `.peek()`.
- */
-function applyBoundSignal<T>(read: () => T, apply: (value: T) => void, episode: FailureEpisode): void {
-  const result = readBoundSignal(read, episode);
-  if (result.ok) apply(result.value);
+function peekBound<T>(source: ReadonlySignal<T>, use: (value: T) => void): void {
+  notifyListener(() => use(source.peek()));
 }
 
 /** Surfaces an error from a settle that ran inside another event's listener. */
@@ -279,14 +225,10 @@ function isStringArray(value: unknown): value is string[] {
  * user entered. Ordinary signals and accepted exact values keep the same
  * no-write path.
  */
-function resyncRejectedFormWrite(
-  source: Signal<unknown>,
-  attempted: unknown,
-  apply: (value: unknown) => void,
-  episode: FailureEpisode,
-): void {
-  const result = readBoundSignal(() => source.peek(), episode);
-  if (result.ok && !areFormValuesEqual(result.value, attempted)) apply(result.value);
+function resyncRejectedFormWrite(source: Signal<unknown>, attempted: unknown, apply: (value: unknown) => void): void {
+  peekBound(source, (current) => {
+    if (!areFormValuesEqual(current, attempted)) apply(current);
+  });
 }
 
 /**
@@ -297,27 +239,19 @@ function resyncRejectedFormWrite(
 type BindingSubscription = { readonly dispose: () => void; readonly refresh: (snapshot?: unknown) => void };
 
 /**
- * The common case built on `applyBoundSignal`: subscribe to a signal through
- * `subscribeLocalReadable` and re-run `apply` whenever it changes. Every
- * binding source has passed `isSignal`, so it is one of this package's own
- * readables (a deep signal root subscribes through its internal source).
- * Centralizes the pattern that used to be hand-rolled at each binding site —
- * declare an `episode`, then `effect(() => { const read = readBoundSignal(...);
- * if (!read.ok) return; <apply the value> })` — so the read-and-skip contract
- * can't drift between sites. An `episode` may be passed in to share a
- * failure latch with a sibling read site (see `bindSelectValue`); otherwise
- * each binding gets its own.
+ * The common case: subscribe to a signal through `subscribeLocalReadable` and
+ * re-run `apply` whenever it changes. Every binding source has passed
+ * `isSignal`, so it is one of this package's own readables (a deep signal root
+ * subscribes through its internal source). A read that throws skips `apply`
+ * (see `peekBound`); the initial apply and `refresh` are contained the same
+ * way as the subscription callback.
  */
-function createBindingSubscription<T>(
-  source: ReadonlySignal<T>,
-  apply: (value: T) => void,
-  episode: FailureEpisode = { hasReported: false },
-): BindingSubscription {
-  const update = () => applyBoundSignal(() => source.value, apply, episode);
-  const refresh = () => untracked(update);
+function createBindingSubscription<T>(source: ReadonlySignal<T>, apply: (value: T) => void): BindingSubscription {
+  const update = () => apply(source.value);
+  const refresh = () => untracked(() => notifyListener(update));
   const unsubscribe = subscribeLocalReadable(source, update);
   // Subscribe before the initial read/apply so setup cannot miss an update.
-  untracked(() => notifyListener(update));
+  refresh();
   return { dispose: unsubscribe, refresh };
 }
 
@@ -330,35 +264,17 @@ function setAttribute(node: Element, name: string, value: unknown): void {
 }
 
 function setDomProp(node: Element, name: string, value: unknown): void {
-  // Tags such as `a`, `script`, `style`, and `title` exist in both HTML and
-  // SVG. The JSX factory only sees the tag name, so defer the final namespace
-  // decision until React gives us the actual DOM node.
-  if (node.namespaceURI === "http://www.w3.org/1999/xhtml") {
-    // `title`, `id` and `className` reflect their content attributes, so the
-    // attribute write below is the same DOM state. Only the boolean
-    // properties need their own write, because they coerce with `Boolean`.
-    // The `hidden` content attribute also accepts the DOM-native keyword
-    // `"until-found"` (a collapsible, find-in-page-revealable hidden state);
-    // `.hidden = Boolean(...)` would turn that truthy string into a plain
-    // `true`, so the keyword is written as the attribute instead.
-    if (name === "hidden" && value !== "until-found") {
-      (node as HTMLElement).hidden = Boolean(value);
-      return;
-    }
-    // Only controls expose `disabled`, but the runtime remains safe when JSX
-    // places it on another HTML element; that falls through to the attribute.
-    if (name === "disabled" && "disabled" in node) {
-      (node as HTMLButtonElement).disabled = Boolean(value);
-      return;
-    }
+  if (name === "hidden" || name === "disabled") {
+    // React DOM's rule for boolean attributes: a truthy value (not a function
+    // or symbol) is present with an empty value, anything else is removed. The
+    // `hidden` content attribute also accepts the keyword `"until-found"`
+    // (a collapsible, find-in-page-revealable hidden state), which is kept.
+    if (name === "hidden" && value === "until-found") node.setAttribute(name, value);
+    else if (value && typeof value !== "function" && typeof value !== "symbol") node.setAttribute(name, "");
+    else node.removeAttribute(name);
+    return;
   }
-  // The attribute path, shared by SVG and the HTML cases above. Boolean
-  // attributes follow the HTML path: false removes, true is present.
-  setAttribute(
-    node,
-    name === "className" ? "class" : name,
-    (name === "hidden" || name === "disabled") && value === false ? null : value,
-  );
+  setAttribute(node, name === "className" ? "class" : name, value);
 }
 
 /**
@@ -491,10 +407,6 @@ function bindSelectValue(
   source: Signal<unknown>,
   apply: (value: unknown) => void,
 ): BindingSubscription {
-  // Shared by both read sites below: a subscription-triggered failure and a
-  // MutationObserver-triggered failure are the same underlying computed
-  // erroring, so they report as one episode, not two.
-  const episode: FailureEpisode = { hasReported: false };
   // While a user change is being written, a normalizing or rejecting setter
   // must not move the DOM before React's delegated onChange sees the user's
   // selection. Defer that correction to the next task, as text bindings do.
@@ -503,7 +415,7 @@ function bindSelectValue(
   const guardedApply = (value: unknown) => {
     if (!handlingChange) apply(value);
   };
-  const subscription = createBindingSubscription(source, guardedApply, episode);
+  const subscription = createBindingSubscription(source, guardedApply);
   const onChange = () => {
     const attempted = readSelectValue(select);
     handlingChange = true;
@@ -517,15 +429,13 @@ function bindSelectValue(
       // the skipped synchronous apply would have done for an accepted change.
       correctionTimer = setTimeout(() => {
         correctionTimer = undefined;
-        applyBoundSignal(() => source.peek(), apply, episode);
+        peekBound(source, apply);
       }, 0);
     }
   };
   select.addEventListener("change", onChange);
   const disposeReset = bindFormReset(select, subscription.refresh);
-  const observer = new MutationObserver(() => {
-    applyBoundSignal(() => source.peek(), apply, episode);
-  });
+  const observer = new MutationObserver(() => peekBound(source, apply));
   // A kept option whose `value` attribute or text (its value when it has no
   // attribute) changes also moves which option the signal selects.
   observer.observe(select, {
@@ -609,14 +519,13 @@ function bindCheckedValue(
   source: Signal<unknown>,
   write: (value: unknown) => void,
 ): BindingSubscription {
-  const episode: FailureEpisode = { hasReported: false };
   let active = true;
   let clicking = false;
   const settler = createClickSettler();
   const apply = (value: unknown) => {
     if (!clicking) write(value);
   };
-  const subscription = createBindingSubscription(source, apply, episode);
+  const subscription = createBindingSubscription(source, apply);
   const onClick = (event: MouseEvent) => {
     if (!active || input.disabled) return;
     const attempted = settler.beginClick(input);
@@ -635,7 +544,7 @@ function bindCheckedValue(
           if (event.defaultPrevented && areFormValuesEqual(source.peek(), written)) source.value = previous;
         } finally {
           // Not after dispose: the node may now show another source.
-          if (active && !revertOnly) applyBoundSignal(() => source.peek(), write, episode);
+          if (active && !revertOnly) peekBound(source, write);
         }
       });
     }
@@ -763,7 +672,6 @@ function bindInputValueGroup(
   optionValue: string,
   write: (checked: boolean) => void,
 ): BindingSubscription {
-  const episode: FailureEpisode = { hasReported: false };
   if (kind === KIND_RADIO_VALUE) {
     boundRadioSources.set(input, source);
     try {
@@ -781,10 +689,10 @@ function bindInputValueGroup(
     if (!defersToGroupClick(input, groupClickTargets.get(source)))
       write(isInputValueGroupChecked(value, kind, optionValue));
   };
-  const subscription = createBindingSubscription(source, apply, episode);
+  const subscription = createBindingSubscription(source, apply);
   let active = true;
   const settler = createClickSettler();
-  const refreshGroup = () => applyBoundSignal(() => source.peek(), apply, episode);
+  const refreshGroup = () => peekBound(source, apply);
   const unregisterMember = registerInputValueGroupMember(source, refreshGroup);
   const onClick = (event: MouseEvent) => {
     if (!active || input.disabled) return;
@@ -894,7 +802,6 @@ function bindTextValue(
   let inputVersion = 0;
   let correctionTimer: ReturnType<typeof setTimeout> | undefined;
   let active = true;
-  const episode: FailureEpisode = { hasReported: false };
 
   const onCompositionStart = () => {
     composing = true;
@@ -908,11 +815,12 @@ function bindTextValue(
   };
   /** A correction during composition waits for `compositionend`, like any other write. */
   const holdCorrectionUntilCompositionEnd = (attempted: string) => {
-    const result = readBoundSignal(() => source.peek(), episode);
-    if (result.ok && !areFormValuesEqual(result.value, attempted)) {
-      hasPending = true;
-      pending = result.value;
-    }
+    peekBound(source, (current) => {
+      if (!areFormValuesEqual(current, attempted)) {
+        hasPending = true;
+        pending = current;
+      }
+    });
   };
   const onInput = () => {
     const attempted = node.value;
@@ -935,8 +843,11 @@ function bindTextValue(
         holdCorrectionUntilCompositionEnd(attempted);
         return;
       }
-      const current = readBoundSignal(() => source.peek(), episode);
-      if (current.ok && areFormValuesEqual(current.value, attempted)) return;
+      let accepted = false;
+      peekBound(source, (current) => {
+        accepted = areFormValuesEqual(current, attempted);
+      });
+      if (accepted) return;
     }
     // Some browsers run a microtask checkpoint between the target listener
     // and React's delegated listener. Use a task so React always observes the
@@ -949,7 +860,7 @@ function bindTextValue(
         holdCorrectionUntilCompositionEnd(attempted);
         return;
       }
-      resyncRejectedFormWrite(source, attempted, write, episode);
+      resyncRejectedFormWrite(source, attempted, write);
     }, 0);
     correctionTimer = timer;
     if (setterError !== undefined) throw setterError.error;
@@ -962,25 +873,21 @@ function bindTextValue(
   // A failed read must bail out before this touches `pending`/`hasPending` —
   // a stale or garbage value must never latch in. `createBindingSubscription`
   // already skips `apply` on a failed read, so that guard lives there once.
-  const subscription = createBindingSubscription(
-    source,
-    (next) => {
-      if (composing) {
-        hasPending = true;
-        pending = next;
-        return;
-      }
-      if (handlingInput) {
-        // The write is skipped (the DOM already holds the typed text), but an
-        // accepted value must still become the reset default.
-        const text = next == null ? "" : String(next);
-        if (node.value === text && node.defaultValue !== text) node.defaultValue = text;
-        return;
-      }
-      write(next);
-    },
-    episode,
-  );
+  const subscription = createBindingSubscription(source, (next) => {
+    if (composing) {
+      hasPending = true;
+      pending = next;
+      return;
+    }
+    if (handlingInput) {
+      // The write is skipped (the DOM already holds the typed text), but an
+      // accepted value must still become the reset default.
+      const text = next == null ? "" : String(next);
+      if (node.value === text && node.defaultValue !== text) node.defaultValue = text;
+      return;
+    }
+    write(next);
+  });
   const disposeReset = bindFormReset(node, subscription.refresh);
 
   return {

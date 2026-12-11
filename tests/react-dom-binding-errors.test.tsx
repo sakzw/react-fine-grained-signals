@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 describe("Direct DOM binding: error handling", () => {
-  it("keeps a direct style binding's last DOM value and reports its computed source's failures once per episode", () => {
+  it("keeps a direct style binding's last DOM value and reports each failing update", () => {
     const shouldFail = signal(false);
     const raw = signal("red");
     // Reading both signals unconditionally keeps them both dependencies even
@@ -44,30 +44,28 @@ describe("Direct DOM binding: error handling", () => {
     }).not.toThrow();
     expect(box.style.color).toBe("red");
     expect(consoleError).toHaveBeenCalledTimes(1);
-    expect(consoleError.mock.calls[0]?.[0]).toMatch(/direct signal binding/i);
     expect((consoleError.mock.calls[0]?.[1] as { cause?: unknown } | undefined)?.cause).toBeInstanceOf(Error);
 
-    // A further write that keeps the computed erroring (same episode) must
-    // not log a second time.
+    // Every further failing update is reported and leaves the DOM alone.
     act(() => {
       raw.value = "green";
     });
     expect(box.style.color).toBe("red");
-    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledTimes(2);
 
-    // Recovery resumes DOM updates and clears the latch.
+    // Recovery resumes DOM updates without another report.
     act(() => {
       shouldFail.value = false;
     });
     expect(box.style.color).toBe("green");
-    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledTimes(2);
 
-    // A later, distinct failure episode logs again.
+    // A later failure is reported again.
     act(() => {
       shouldFail.value = true;
     });
     expect(box.style.color).toBe("green");
-    expect(consoleError).toHaveBeenCalledTimes(2);
+    expect(consoleError).toHaveBeenCalledTimes(3);
   });
 
   it("keeps an unrelated direct binding updating despite a sibling binding throwing in the same flush", () => {
