@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAlienDerivedRenderAdapter } from "../src/core/render-runtime.mjs";
 import { createReactiveRuntime } from "../src/core/reactive-runtime.js";
 import { executionContext } from "../src/core/execution-owner.js";
-import { setActiveRenderCollector, type RenderDependency } from "../src/core/render-tracking.js";
+import { subscribeToReads } from "../src/core/render-tracking.js";
 
 const renderRuntimes: ReturnType<typeof createReactiveRuntime>[] = [];
 
@@ -11,39 +11,6 @@ function createRenderRuntime() {
   runtime.initializeRenderAdapter(createAlienDerivedRenderAdapter);
   renderRuntimes.push(runtime);
   return runtime;
-}
-
-function collect(read: () => void): RenderDependency[] {
-  const dependencies: RenderDependency[] = [];
-  const previous = setActiveRenderCollector({
-    add: (dependency) => dependencies.push(dependency),
-  });
-  try {
-    read();
-  } finally {
-    setActiveRenderCollector(previous);
-  }
-  return dependencies;
-}
-
-function collectWithVersions(read: () => void): Array<{
-  dependency: RenderDependency;
-  version: number;
-}> {
-  const dependencies: Array<{ dependency: RenderDependency; version: number }> = [];
-  const previous = setActiveRenderCollector({
-    add: (dependency) =>
-      dependencies.push({
-        dependency,
-        version: dependency.getRenderVersion(),
-      }),
-  });
-  try {
-    read();
-  } finally {
-    setActiveRenderCollector(previous);
-  }
-  return dependencies;
 }
 
 interface GraphNodeInspection {
@@ -64,24 +31,12 @@ interface GraphLinkInspection {
   nextSub?: GraphLinkInspection;
 }
 
-function runtimeDependencyOf(readable: { readonly value: unknown }): RenderDependency {
-  let dependency: RenderDependency | undefined;
-  const previous = setActiveRenderCollector({
-    add(value) {
-      dependency = value;
-    },
-  });
-  try {
-    void readable.value;
-  } finally {
-    setActiveRenderCollector(previous);
-  }
-  if (dependency === undefined) throw new Error("Readable did not register its runtime render dependency");
-  return dependency;
-}
-
 function graphNodeOf(readable: { readonly value: unknown }): GraphNodeInspection {
-  return runtimeDependencyOf(readable) as GraphNodeInspection;
+  for (const runtime of renderRuntimes) {
+    const node = runtime.getNodeForReadable(readable as { readonly value: unknown; peek(): unknown });
+    if (node !== undefined) return node as GraphNodeInspection;
+  }
+  throw new Error("Readable was not created by a test runtime");
 }
 
 function graphNodeFrom(
@@ -97,6 +52,33 @@ function renderVersionOf(readable: { readonly value: unknown }): number {
     if (node !== undefined) return node.renderRevision;
   }
   throw new Error("Readable was not created by a test runtime");
+}
+
+/**
+ * Subscribes through the production read-subscription path. Like the render
+ * revision it guards, the listener only runs when the readable's render
+ * revision actually moved (an Object.is-equal computed result does not).
+ */
+function subscribeOnRevisionChange(
+  runtime: ReturnType<typeof createReactiveRuntime>,
+  readable: { readonly value: unknown },
+  listener: () => void,
+): () => void {
+  let seen: number | undefined;
+  const dispose = subscribeToReads(
+    runtime.detachedEffect,
+    () => {
+      void readable.value;
+    },
+    () => {
+      const current = renderVersionOf(readable);
+      if (current === seen) return;
+      seen = current;
+      listener();
+    },
+  );
+  seen = renderVersionOf(readable);
+  return dispose;
 }
 
 describe("private reactive runtime", () => {
@@ -610,10 +592,8 @@ describe("private reactive runtime", () => {
     const first = runtime.computed(() => source.value);
     const second = runtime.computed(() => first.value * 10);
     const revisions: number[] = [];
-    const [initial] = collectWithVersions(() => {
-      expect(second.value).toBe(0);
-    });
-    revisions.push(initial!.version);
+    expect(second.value).toBe(0);
+    revisions.push(renderVersionOf(second));
 
     runtime.batch(() => {
       source.value = 1;
@@ -773,30 +753,26 @@ describe("private reactive runtime", () => {
     expect(reported).not.toHaveBeenCalled();
   });
 
-  it("exposes source and computed nodes to render collection with coherent versions", () => {
+  it("keeps source and computed render revisions coherent with their subscribers", () => {
     const runtime = createRenderRuntime();
     const source = runtime.signal(1);
     const parity = runtime.computed(() => source.value % 2);
-    const [sourceDependency] = collect(() => source.value);
-    const [computedDependency] = collect(() => parity.value);
-    expect(sourceDependency).toBeDefined();
-    expect(computedDependency).toBeDefined();
 
     const sourceListener = vi.fn();
     const computedListener = vi.fn();
-    const sourceVersion = sourceDependency!.getRenderVersion();
-    const computedVersion = computedDependency!.getRenderVersion();
-    const disposeSource = sourceDependency!.subscribeRender(sourceListener);
-    const disposeComputed = computedDependency!.subscribeRender(computedListener);
+    const disposeSource = subscribeOnRevisionChange(runtime, source, sourceListener);
+    const disposeComputed = subscribeOnRevisionChange(runtime, parity, computedListener);
+    const sourceVersion = renderVersionOf(source);
+    const computedVersion = renderVersionOf(parity);
 
     source.value = 3;
     expect(sourceListener).toHaveBeenCalledTimes(1);
-    expect(sourceDependency!.getRenderVersion()).toBe(sourceVersion + 1);
+    expect(renderVersionOf(source)).toBe(sourceVersion + 1);
     expect(computedListener).not.toHaveBeenCalled();
-    expect(computedDependency!.getRenderVersion()).toBe(computedVersion);
+    expect(renderVersionOf(parity)).toBe(computedVersion);
     source.value = 4;
     expect(computedListener).toHaveBeenCalledTimes(1);
-    expect(computedDependency!.getRenderVersion()).toBe(computedVersion + 1);
+    expect(renderVersionOf(parity)).toBe(computedVersion + 1);
     disposeSource();
     disposeComputed();
     source.value = 5;
@@ -808,91 +784,51 @@ describe("private reactive runtime", () => {
     const runtime = createRenderRuntime();
     const source = runtime.signal(1);
     const parity = runtime.computed(() => source.value % 2);
-    const [dependency] = collect(() => {
-      expect(parity.value).toBe(1);
-    });
+    expect(parity.value).toBe(1);
+    const renderedVersion = renderVersionOf(parity);
     const listener = vi.fn();
-    expect(dependency).toBeDefined();
 
     source.value = 2;
-    const versionBeforeCommit = dependency!.getRenderVersion();
-    const dispose = dependency!.subscribeRender(listener);
+    const dispose = subscribeOnRevisionChange(runtime, parity, listener);
     expect(listener).not.toHaveBeenCalled();
-    expect(dependency!.getRenderVersion()).toBeGreaterThan(versionBeforeCommit);
-    if (dependency!.getRenderVersion() !== versionBeforeCommit) listener();
-    expect(listener).toHaveBeenCalledTimes(1);
+    // Subscribing observes the render-to-commit change: the revision moved on.
+    expect(renderVersionOf(parity)).toBeGreaterThan(renderedVersion);
 
     source.value = 4;
-    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).not.toHaveBeenCalled();
     source.value = 5;
-    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenCalledTimes(1);
     dispose();
-  });
-
-  it("observes computed snapshots before registering the render dependency", () => {
-    const runtime = createRenderRuntime();
-    const source = runtime.signal(0);
-    const value = runtime.computed(() => source.value);
-    let capturedVersion = -1;
-    const previous = setActiveRenderCollector({
-      add: (dependency) => {
-        capturedVersion = dependency.getRenderVersion();
-      },
-    });
-    try {
-      expect(value.value).toBe(0);
-    } finally {
-      setActiveRenderCollector(previous);
-    }
-    expect(capturedVersion).toBe(renderVersionOf(value));
   });
 
   it("uses monotonic computed revisions for competing and reverted render attempts", () => {
     const runtime = createRenderRuntime();
     const source = runtime.signal("A");
     const value = runtime.computed(() => source.value);
-    const [renderA] = collectWithVersions(() => {
-      expect(value.value).toBe("A");
-    });
-    expect(renderA).toBeDefined();
-    const revisionA = renderA!.version;
+    expect(value.value).toBe("A");
+    const revisionA = renderVersionOf(value);
 
     source.value = "B";
-    const [renderB] = collectWithVersions(() => {
-      expect(value.value).toBe("B");
-    });
-    expect(renderB!.version).toBeGreaterThan(revisionA);
+    expect(value.value).toBe("B");
     const revisionB = renderVersionOf(value);
+    expect(revisionB).toBeGreaterThan(revisionA);
 
     source.value = "A";
-    const [renderAfterRevert] = collectWithVersions(() => {
-      expect(value.value).toBe("A");
-    });
-    expect(renderAfterRevert!.version).toBeGreaterThan(revisionB);
+    expect(value.value).toBe("A");
     expect(renderVersionOf(value)).toBeGreaterThan(revisionB);
-
-    const committedListener = vi.fn();
-    const dispose = renderA!.dependency.subscribeRender(committedListener);
-    if (renderA!.dependency.getRenderVersion() !== renderA!.version) {
-      committedListener();
-    }
-    expect(committedListener).toHaveBeenCalledTimes(1);
-    dispose();
+    // A render that read "A" first still sees a moved revision after the revert.
+    expect(renderVersionOf(value)).not.toBe(revisionA);
   });
 
   it("suppresses computed render revision changes when the result is Object.is-equal", () => {
     const runtime = createRenderRuntime();
     const source = runtime.signal(1);
     const parity = runtime.computed(() => source.value % 2);
-    const [firstRender] = collectWithVersions(() => {
-      expect(parity.value).toBe(1);
-    });
+    expect(parity.value).toBe(1);
+    const firstVersion = renderVersionOf(parity);
     source.value = 3;
-    const [sameResultRender] = collectWithVersions(() => {
-      expect(parity.value).toBe(1);
-    });
-    expect(sameResultRender!.version).toBe(firstRender!.version);
-    expect(renderVersionOf(parity)).toBe(firstRender!.version);
+    expect(parity.value).toBe(1);
+    expect(renderVersionOf(parity)).toBe(firstVersion);
   });
 
   it("advances computed observation revision for speculative error transitions", () => {
@@ -904,21 +840,11 @@ describe("private reactive runtime", () => {
       if (shouldThrow.value) throw error;
       return source.value;
     });
-    const [render] = collectWithVersions(() => {
-      expect(value.value).toBe(0);
-    });
-    const initialRevision = render!.version;
+    expect(value.value).toBe(0);
+    const initialRevision = renderVersionOf(value);
     shouldThrow.value = true;
-    collectWithVersions(() => {
-      expect(() => value.value).toThrow(error);
-    });
+    expect(() => value.value).toThrow(error);
     expect(renderVersionOf(value)).toBeGreaterThan(initialRevision);
-
-    const listener = vi.fn();
-    const dispose = render!.dependency.subscribeRender(listener);
-    if (render!.dependency.getRenderVersion() !== render!.version) listener();
-    expect(listener).toHaveBeenCalledTimes(1);
-    dispose();
   });
 
   it("does not subscribe abandoned speculative renders to the graph", () => {

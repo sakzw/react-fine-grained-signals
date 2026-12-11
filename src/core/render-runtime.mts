@@ -1,12 +1,10 @@
 /* Attempt-local render and speculative adapter for the production graph. */
 import { executionContext, isRenderExecutionOwner, pushExecutionOwner } from "./execution-owner.js";
 import type { RenderExecutionOwner } from "./execution-owner.js";
-import { activeRenderCollector, setActiveRenderCollector, subscribeToReads } from "./render-tracking.js";
-import type { RenderCollector } from "./render-tracking.js";
+import { subscribeToReads } from "./render-tracking.js";
 import type {
   AlienDerivedGraphRuntime,
   RenderAttempt,
-  RenderReadableDependency,
   RuntimeComputed,
   RuntimeNode,
   RuntimeReadable,
@@ -39,8 +37,6 @@ function getExecutionOwner() {
 export function createAlienDerivedRenderAdapter(core: AlienDerivedGraphRuntime) {
   let activeSpeculativeComputed: SpeculativeComputedEntry | undefined;
   const readablesByNode = new WeakMap<RuntimeNode, object>();
-  const collectorFrames: Array<{ collector: RenderCollector; active: boolean }> = [];
-  let baseRenderCollector: RenderCollector | undefined;
 
   function addDependency(attempt: RenderAttempt, dependency: object, revision: number): void {
     const node = core.getNodeForReadable(dependency);
@@ -110,11 +106,7 @@ export function createAlienDerivedRenderAdapter(core: AlienDerivedGraphRuntime) 
   function isEntryCurrent(entry: SpeculativeComputedEntry): boolean {
     for (const [dependency, revision] of entry.dependencies) {
       const node = core.getNodeForReadable(dependency);
-      if (node === undefined) {
-        if (getRenderVersion(dependency) !== revision) return false;
-      } else if (!core.isNodeCurrent(node, revision)) {
-        return false;
-      }
+      if (node === undefined || !core.isNodeCurrent(node, revision)) return false;
     }
     return true;
   }
@@ -155,23 +147,10 @@ export function createAlienDerivedRenderAdapter(core: AlienDerivedGraphRuntime) 
     const restoreAttempt = core.pushRenderAttempt(attempt);
     const owner = createRenderOwner(attempt, scopePolicy);
     const restoreOwner = pushExecutionOwner(owner);
-    const collector: RenderCollector = {
-      add(dependency: RenderReadableDependency, revision: number) {
-        addDependency(attempt, dependency, revision);
-      },
-    };
-    if (collectorFrames.length === 0) baseRenderCollector = activeRenderCollector;
-    const frame = { collector, active: true };
-    collectorFrames.push(frame);
-    setActiveRenderCollector(collector);
     let active = true;
     const restoreScope = () => {
       if (!active) return;
       active = false;
-      frame.active = false;
-      while (collectorFrames.at(-1)?.active === false) collectorFrames.pop();
-      setActiveRenderCollector(collectorFrames.at(-1)?.collector ?? baseRenderCollector);
-      if (collectorFrames.length === 0) baseRenderCollector = undefined;
       restoreAttempt();
       restoreOwner();
     };
@@ -246,10 +225,8 @@ export function createAlienDerivedRenderAdapter(core: AlienDerivedGraphRuntime) 
 
   function getRenderVersion(readable: object): number {
     const node = core.getNodeForReadable(readable);
-    if (node !== undefined) return node.renderRevision;
-    const getVersion = Reflect.get(readable, "getRenderVersion");
-    if (typeof getVersion === "function") return getVersion.call(readable) as number;
-    throw new TypeError("Unknown render dependency");
+    if (node === undefined) throw new TypeError("Unknown render dependency");
+    return node.renderRevision;
   }
   // Only this copy's render owner can be speculative: another copy's owner
   // throws on the first read, and graph and untracked owners never are.

@@ -31,7 +31,7 @@ describe("render adapter contracts", () => {
     expect(factory).toHaveBeenCalledOnce();
   });
 
-  it("collects render dependencies and resolves supported dependency versions", () => {
+  it("collects render dependencies and resolves dependency versions", () => {
     const runtime = createRenderRuntime();
     const source = runtime.signal(2);
     const doubled = runtime.computed(() => source.value * 2);
@@ -47,7 +47,6 @@ describe("render adapter contracts", () => {
     expect(dependencies.has(doubled)).toBe(true);
     expect(runtime.renderAdapter.hasActiveRenderOwner()).toBe(false);
     expect(runtime.renderAdapter.getRenderVersion(source)).toBe(0);
-    expect(runtime.renderAdapter.getRenderVersion({ getRenderVersion: () => 17 })).toBe(17);
     expect(() => runtime.renderAdapter.getRenderVersion({})).toThrow("Unknown render dependency");
   });
 

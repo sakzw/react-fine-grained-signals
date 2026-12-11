@@ -1,24 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { batch, computed, effect, isSignal, signal, untracked } from "../src/index.js";
-import { setActiveRenderCollector, type RenderDependency } from "../src/core/render-tracking.js";
-
-/**
- * Stands in for what a `useSignalTracking()` component's `RenderStore` does: installs
- * a render collector, performs the reads, and hands back the dependencies the
- * signals registered — the same handles React later subscribes to.
- */
-function collectRenderDependencies(read: () => void): RenderDependency[] {
-  const dependencies: RenderDependency[] = [];
-  const previous = setActiveRenderCollector({
-    add: (dependency) => dependencies.push(dependency),
-  });
-  try {
-    read();
-  } finally {
-    setActiveRenderCollector(previous);
-  }
-  return dependencies;
-}
+import { subscribeLocalReadable } from "../src/core/readable-subscription.js";
 
 // Spelled out rather than imported: the literal string is the cross-instance
 // wire format, so a second copy of the package can only agree by matching it.
@@ -589,11 +571,8 @@ describe("computed error propagation", () => {
 
     const source = signal(0);
     const notifications: number[] = [];
-    const [dependency] = collectRenderDependencies(() => {
-      source.value;
-    });
     disposers.push(
-      dependency!.subscribeRender(() => {
+      subscribeLocalReadable(source, () => {
         notifications.push(source.peek());
       }),
     );
@@ -972,18 +951,15 @@ describe("computed error propagation", () => {
   it("keeps one throwing render listener from cancelling the others", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const source = signal(0);
-    const [dependency] = collectRenderDependencies(() => {
-      source.value;
-    });
     const later: number[] = [];
 
     disposers.push(
-      dependency!.subscribeRender(() => {
+      subscribeLocalReadable(source, () => {
         throw new Error("listener boom");
       }),
     );
     disposers.push(
-      dependency!.subscribeRender(() => {
+      subscribeLocalReadable(source, () => {
         later.push(source.peek());
       }),
     );
@@ -1004,14 +980,11 @@ describe("subscriptions that are not render dependencies isolate their listeners
   it("reports a throwing graph-node render listener as a listener failure and keeps notifying", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const source = signal(0);
-    const [dependency] = collectRenderDependencies(() => {
-      source.value;
-    });
     const seen: number[] = [];
-    const stopFailing = dependency!.subscribeRender(() => {
+    const stopFailing = subscribeLocalReadable(source, () => {
       throw new Error("listener boom");
     });
-    const stopFollowing = dependency!.subscribeRender(() => {
+    const stopFollowing = subscribeLocalReadable(source, () => {
       seen.push(source.peek());
     });
     try {

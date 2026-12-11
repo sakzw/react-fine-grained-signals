@@ -344,7 +344,7 @@ export function useSignalValue<T>(source: ReadonlySignal<T> & NotDeepSignal): T 
 
   // A leaf subscription owns this read. An unmanaged useSignalTracking() scope may
   // still be open for an ancestor or earlier sibling until React commits, so
-  // do not also register the source with that component's render collector.
+  // do not also register the source with that component's render attempt.
   // `untrackedRender()` clears only render dependency collection.
   // `untracked()` also suppresses dependency collection in RFSG's runtime,
   // whose runtime-local `activeSub` is owned by `createReactiveRuntime()`.

@@ -21,8 +21,6 @@ export interface RuntimeNode extends Omit<ReactiveNode, "deps" | "depsTail" | "s
   initialized?: boolean | undefined;
   fn?: (() => unknown) | undefined;
   cleanup?: (() => unknown) | undefined;
-  getRenderVersion?: (() => number) | undefined;
-  subscribeRender?: ((listener: () => void) => () => void) | undefined;
   /**
    * Set exactly when a computed has no subscriber ("detached"): it then holds
    * no graph links and keeps what its last evaluation read instead, as flat
@@ -140,9 +138,4 @@ export interface AlienDerivedGraphRuntime {
   configureRenderAdapter(adapter: RenderAdapterForCore): void;
   pushRenderAttempt(attempt: RenderAttempt | undefined): () => void;
   getActiveRenderAttempt(): RenderAttempt | undefined;
-}
-
-export interface RenderReadableDependency {
-  getRenderVersion(): number;
-  subscribeRender(listener: () => void): () => void;
 }

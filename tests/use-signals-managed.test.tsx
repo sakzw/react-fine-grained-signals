@@ -7,9 +7,11 @@ import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { computed, deepSignal, signal, useComputed, useSignalTracking } from "../src/index.js";
 import { useManagedSignals, useSignalCapture } from "../src/react/use-signals.js";
-import { hasActiveRenderCollector } from "../src/core/render-tracking.js";
 import { executionContext } from "../src/core/execution-owner.js";
 import { inspectDeepSignalMetadata } from "../src/core/deep-signal.js";
+
+// A render scope that closed leaves no render owner installed.
+const hasOpenRenderScope = () => executionContext.owner !== undefined;
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -75,13 +77,13 @@ describe("managed useManagedSignals render scope", () => {
     }
 
     render(<MisusedManualBoundary />);
-    expect(hasActiveRenderCollector()).toBe(false);
+    expect(hasOpenRenderScope()).toBe(false);
     act(() => {
       source.value = "after";
     });
     expect(screen.getByLabelText("managed fallback finish").textContent).toBe("after");
     expect(renders).toHaveBeenCalledTimes(2);
-    expect(hasActiveRenderCollector()).toBe(false);
+    expect(hasOpenRenderScope()).toBe(false);
   });
 
   it("finishes a scope when render throws, without leaking its collector into a later root", () => {
@@ -370,7 +372,7 @@ describe("managed useManagedSignals render scope", () => {
 
     render(<Reader />);
     expect(screen.getByLabelText("three nested scopes").textContent).toBe("outer-0/middle-0/inner-0/outer-0");
-    expect(hasActiveRenderCollector()).toBe(false);
+    expect(hasOpenRenderScope()).toBe(false);
 
     for (const [source, next] of [
       [outer, "outer-1"],
@@ -381,7 +383,7 @@ describe("managed useManagedSignals render scope", () => {
         source.value = next;
       });
       expect(screen.getByLabelText("three nested scopes").textContent).toContain(next);
-      expect(hasActiveRenderCollector()).toBe(false);
+      expect(hasOpenRenderScope()).toBe(false);
     }
     expect(renders).toHaveBeenCalledTimes(4);
   });
@@ -654,14 +656,14 @@ describe("managed useManagedSignals render scope", () => {
 
     render(<SelfOverlapping />);
     expect(screen.getByLabelText("self overlapping").textContent).toBe("before");
-    expect(hasActiveRenderCollector()).toBe(false);
+    expect(hasOpenRenderScope()).toBe(false);
 
     // The surviving scope is still the real one: this component keeps tracking.
     act(() => {
       state.value.overlapped = "after";
     });
     expect(screen.getByLabelText("self overlapping").textContent).toBe("after");
-    expect(hasActiveRenderCollector()).toBe(false);
+    expect(hasOpenRenderScope()).toBe(false);
 
     // A later, ordinary start()/finish() cycle leaves the collector clean too,
     // rather than inheriting a leaked one.
@@ -670,7 +672,7 @@ describe("managed useManagedSignals render scope", () => {
       return managed(() => <output aria-label="ordinary">{untracked.value.leaked}</output>);
     }
     render(<Ordinary />);
-    expect(hasActiveRenderCollector()).toBe(false);
+    expect(hasOpenRenderScope()).toBe(false);
     expect(inspectDeepSignalMetadata(untracked.peek())?.properties).toEqual(["leaked"]);
 
     // Nothing is collecting now, so a read outside a render mints no metadata.
@@ -1025,7 +1027,7 @@ describe("per-read useSignalCapture prototype", () => {
       renders();
       const shallowValue = scope.capture(() => shallow.value);
       const deepValue = scope.capture(() => deep.value.profile.name);
-      expect(hasActiveRenderCollector()).toBe(false);
+      expect(hasOpenRenderScope()).toBe(false);
       return <output aria-label="per read values">{`${shallowValue}/${deepValue}`}</output>;
     }
 
@@ -1058,7 +1060,7 @@ describe("per-read useSignalCapture prototype", () => {
     }
 
     expect(() => render(<Throwing />)).toThrow("capture failed");
-    expect(hasActiveRenderCollector()).toBe(false);
+    expect(hasOpenRenderScope()).toBe(false);
     render(<Healthy />);
     act(() => {
       abandoned.value = "changed";
@@ -1136,6 +1138,6 @@ describe("per-read useSignalCapture prototype", () => {
     }
 
     expect(renderToString(<Reader />)).toContain("server capture");
-    expect(hasActiveRenderCollector()).toBe(false);
+    expect(hasOpenRenderScope()).toBe(false);
   });
 });

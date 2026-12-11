@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { coreRuntime } from "../src/core/core-runtime.js";
-import { setActiveRenderCollector, type RenderDependency } from "../src/core/render-tracking.js";
 import { SIGNAL_BRAND } from "../src/core/signal-brand.js";
 import { computed, isSignal, signal } from "../src/index.js";
 
@@ -48,26 +47,6 @@ describe("public runtime readable surface", () => {
       expect("getRenderVersion" in readable).toBe(false);
       expect("subscribeRender" in readable).toBe(false);
     }
-  });
-
-  it("passes the private graph dependency to render collection", () => {
-    const readable = signal(1);
-    let dependency: RenderDependency | undefined;
-    const previous = setActiveRenderCollector({
-      add(next) {
-        dependency = next;
-      },
-    });
-    try {
-      expect(readable.value).toBe(1);
-    } finally {
-      setActiveRenderCollector(previous);
-    }
-
-    expect(dependency).toBeDefined();
-    expect(dependency).not.toBe(readable);
-    expect(typeof dependency?.getRenderVersion).toBe("function");
-    expect(typeof dependency?.subscribeRender).toBe("function");
   });
 
   it("keeps internal deep runtime sources unbranded", () => {

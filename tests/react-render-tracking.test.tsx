@@ -120,8 +120,8 @@ describe("useSignalTracking render tracking", () => {
   // just its externally visible effect: start() also self-heals a dangling
   // collector the moment any *later* useSignalTracking() call runs, which would
   // mask a broken fallback microtask if these tests only asserted behavior
-  // after mounting something else. hasActiveRenderCollector() lets each test
-  // observe the collector closing while nothing else has run start() yet.
+  // after mounting something else. Checking executionContext.owner lets each
+  // test observe the collector closing while nothing else has run start() yet.
   it("closes a thrown render's collector via the fallback microtask, without leaking into a later root", async () => {
     const abandoned = signal(0);
     const healthy = signal("healthy");

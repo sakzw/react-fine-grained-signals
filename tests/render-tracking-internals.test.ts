@@ -5,81 +5,36 @@ import {
   withSynchronousExecutionOwner,
   type GraphExecutionOwner,
 } from "../src/core/execution-owner.js";
-import {
-  activeRenderCollector,
-  hasActiveRenderCollector,
-  notifyListener,
-  setActiveRenderCollector,
-  trackRenderDependency,
-  untrackedRender,
-  type RenderDependency,
-} from "../src/core/render-tracking.js";
+import { notifyListener, untrackedRender } from "../src/core/render-tracking.js";
 
 afterEach(() => {
-  setActiveRenderCollector(undefined);
   executionContext.owner = undefined;
   executionContext.frames.length = 0;
   vi.restoreAllMocks();
 });
 
 describe("render tracking internals", () => {
-  it("tracks dependencies with current or explicit versions only under an active collector", () => {
-    const dependency: RenderDependency = {
-      getRenderVersion: () => 7,
-      subscribeRender: () => () => undefined,
-    };
-    const add = vi.fn();
-    expect(hasActiveRenderCollector()).toBe(false);
-    expect(trackRenderDependency(dependency)).toBe(false);
-    const previous = setActiveRenderCollector({ add });
-    try {
-      expect(hasActiveRenderCollector()).toBe(true);
-      expect(trackRenderDependency(dependency)).toBe(true);
-      expect(trackRenderDependency(dependency, 12)).toBe(true);
-    } finally {
-      setActiveRenderCollector(previous);
-    }
-    expect(add.mock.calls).toEqual([
-      [dependency, 7],
-      [dependency, 12],
-    ]);
-    expect(activeRenderCollector).toBeUndefined();
-  });
+  it("installs the untracked owner for a render pause while preserving a graph owner", () => {
+    expect(
+      untrackedRender(() => {
+        expect(executionContext.owner).toBe(UNTRACKED_OWNER);
+        return 1;
+      }),
+    ).toBe(1);
+    expect(executionContext.owner).toBeUndefined();
 
-  it("pauses render collection while preserving graph ownership for untracked reads", () => {
-    const dependency: RenderDependency = {
-      getRenderVersion: () => 1,
-      subscribeRender: () => () => undefined,
+    const graphOwner: GraphExecutionOwner = {
+      kind: "graph",
+      runtimeToken: {},
     };
-    const add = vi.fn();
-    const collector = { add };
-    const previous = setActiveRenderCollector(collector);
-    try {
+    withSynchronousExecutionOwner(graphOwner, () => {
       expect(
         untrackedRender(() => {
-          expect(hasActiveRenderCollector()).toBe(false);
-          expect(executionContext.owner).toBe(UNTRACKED_OWNER);
-          return trackRenderDependency(dependency);
+          expect(executionContext.owner).toBe(graphOwner);
+          return 2;
         }),
-      ).toBe(false);
-      expect(hasActiveRenderCollector()).toBe(true);
-
-      const graphOwner: GraphExecutionOwner = {
-        kind: "graph",
-        runtimeToken: {},
-      };
-      withSynchronousExecutionOwner(graphOwner, () => {
-        expect(
-          untrackedRender(() => {
-            expect(executionContext.owner).toBe(graphOwner);
-            return trackRenderDependency(dependency);
-          }),
-        ).toBe(false);
-      });
-    } finally {
-      setActiveRenderCollector(previous);
-    }
-    expect(add).not.toHaveBeenCalled();
+      ).toBe(2);
+    });
     expect(executionContext.owner).toBeUndefined();
   });
 

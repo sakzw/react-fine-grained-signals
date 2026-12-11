@@ -14,7 +14,6 @@ import {
   withSynchronousExecutionOwner,
 } from "./execution-owner.js";
 import type { ExecutionContextOwner, ExecutionOwner, GraphExecutionOwner } from "./execution-owner.js";
-import { activeRenderCollector, subscribeToReads, trackRenderDependency } from "./render-tracking.js";
 import { stampSignalBrand } from "./signal-brand.js";
 import type {
   AlienDerivedGraphRuntime,
@@ -179,39 +178,12 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
   function getNodeForReadable(readable: object): RuntimeNode | undefined {
     return readableNodes.get(readable);
   }
-  const renderDependencies = new WeakMap<object, RuntimeNode>();
   const deepSignalNodes = new WeakSet<RuntimeNode>();
   const deepWatchedNodes = new WeakSet<RuntimeNode>();
   // Do not add a callback slot to every graph node: only Deep Signal versions
   // that have pruning work register here, and the weak key lets reclaimed
   // version/metadata cycles collect together.
   const deepSignalUnwatched = new WeakMap<RuntimeNode, () => void>();
-
-  function getRenderDependency(readable: { value: unknown }, node: RuntimeNode) {
-    if (!renderDependencies.has(readable)) {
-      node.getRenderVersion = () => node.renderRevision;
-      node.subscribeRender = (listener: () => void) => {
-        let version = node.renderRevision;
-        let changed = false;
-        return subscribeToReads(
-          detachedEffect,
-          () => {
-            try {
-              readable.value;
-            } finally {
-              changed = node.renderRevision !== version;
-              version = node.renderRevision;
-            }
-          },
-          () => {
-            if (changed) listener();
-          },
-        );
-      };
-      renderDependencies.set(readable, node);
-    }
-    return renderDependencies.get(readable)!;
-  }
 
   function readSource(source: RuntimeNode): unknown {
     const value = readSourceUntracked(source);
@@ -758,15 +730,6 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
     }
   }
 
-  function collectRenderRead(readable: object, node: RuntimeNode): void {
-    trackRenderDependency(
-      getRenderDependency(
-        readable as { value: unknown },
-        node,
-      ) as import("./alien-derived-types.js").RenderReadableDependency,
-    );
-  }
-
   /**
    * The `.value` read of a public signal or computed by any reader other than
    * the two hot cases each getter handles itself (no owner, and this copy's
@@ -814,12 +777,9 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
     get value(): T {
       const node = this.#node;
       const currentOwner = executionContext.owner;
-      // A render attempt is installed with its render owner. Ordinary owner-free
-      // reads can skip speculative-render dispatch while preserving collection.
+      // Owner-free reads skip render-owner dispatch.
       if (currentOwner === undefined) {
-        const value = readSource(node);
-        if (activeRenderCollector !== undefined) collectRenderRead(this, node);
-        return value as T;
+        return readSource(node) as T;
       }
       // Reads inside this copy's own effects and computeds: no render attempt is
       // installed (`withGraphOwner` clears it), nothing is untracked or foreign.
@@ -853,14 +813,9 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
     get value(): T {
       const node = this.#node;
       const currentOwner = executionContext.owner;
-      // See the source getter. A computed that throws is still collected, so
-      // its component re-renders when it recovers.
+      // See the source getter.
       if (currentOwner === undefined) {
-        try {
-          return readComputed(node) as T;
-        } finally {
-          if (activeRenderCollector !== undefined) collectRenderRead(this, node);
-        }
+        return readComputed(node) as T;
       }
       if (currentOwner === graphOwner) return readComputed(node) as T;
       return readOwned(this, node, currentOwner, true) as T;
