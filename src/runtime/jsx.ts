@@ -1475,7 +1475,7 @@ function createBindingRef(
     onAttach();
     return () => {
       try {
-        cleanup?.();
+        cleanup();
       } finally {
         onDetach();
       }
@@ -1755,19 +1755,7 @@ export const transformJsxProps = createJsxPropsTransform(transformFullHostProps)
  * `false`. Handlers on other elements, ancestors included, are not gated.
  */
 const reactDisabledGateTags = new Set(["button", "input", "select", "textarea"]);
-const reactDisabledGatedHandlers = [
-  "onClick",
-  "onClickCapture",
-  "onDoubleClick",
-  "onDoubleClickCapture",
-  "onMouseDown",
-  "onMouseDownCapture",
-  "onMouseMove",
-  "onMouseMoveCapture",
-  "onMouseUp",
-  "onMouseUpCapture",
-  "onMouseEnter",
-];
+const reactDisabledGatedHandler = /^on(?:(?:Click|DoubleClick|Mouse(?:Down|Move|Up))(?:Capture)?|MouseEnter)$/;
 
 /**
  * Whether a Signal `disabled` on `tag` has to reach React as a rendered prop:
@@ -1775,7 +1763,10 @@ const reactDisabledGatedHandlers = [
  * direct binding keeps writing the DOM, with no re-render and no delay.
  */
 function needsReactDisabled(tag: string, props: HostProps): boolean {
-  return reactDisabledGateTags.has(tag) && reactDisabledGatedHandlers.some((name) => hasDefinedProp(props, name));
+  return (
+    reactDisabledGateTags.has(tag) &&
+    Object.keys(props).some((name) => reactDisabledGatedHandler.test(name) && props[name] !== undefined)
+  );
 }
 
 const signalDisabledHosts = new Map<string, React.FunctionComponent<HostProps>>();

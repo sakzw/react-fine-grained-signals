@@ -11,23 +11,17 @@ export function SignalValue({ source }: { source: ReadonlySignal<SignalChild> })
   return normalizeChild(useSignalValue(source));
 }
 
-export function normalizeChild(value: unknown): React.ReactNode {
-  if (isSignal(value)) {
-    return createElement(SignalValue, { source: value as ReadonlySignal<SignalChild> });
-  }
-
-  if (Array.isArray(value)) return value.map(normalizeArrayItem);
-  return value as React.ReactNode;
-}
-
-function normalizeArrayItem(value: unknown, index: number): React.ReactNode {
+/** `index` is the position inside an array, which keys a Signal item there. */
+export function normalizeChild(value: unknown, index?: number): React.ReactNode {
   if (isSignal(value)) {
     return createElement(SignalValue, {
       source: value as ReadonlySignal<SignalChild>,
-      key: `rfgs-signal:${index}`,
+      key: index === undefined ? undefined : `rfgs-signal:${index}`,
     });
   }
-  return normalizeChild(value);
+
+  if (Array.isArray(value)) return value.map(normalizeChild);
+  return value as React.ReactNode;
 }
 
 /** Props `P` with `children` widened to accept Signal children. */

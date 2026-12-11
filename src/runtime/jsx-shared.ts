@@ -37,15 +37,12 @@ export function passesSignalThrough(name: string, tagName: string): boolean {
 
 /** A prop explicitly set to `undefined` is absent, as React treats it. */
 export function hasDefinedProp(props: HostProps, name: string): boolean {
-  return Object.prototype.hasOwnProperty.call(props, name) && props[name] !== undefined;
+  return props[name] !== undefined;
 }
 
 /** Whether either binding prop is present, even as `undefined`; neither may reach the DOM. */
 export function hasBindingPropKey(props: HostProps): boolean {
-  return (
-    Object.prototype.hasOwnProperty.call(props, "bindValue") ||
-    Object.prototype.hasOwnProperty.call(props, "bindChecked")
-  );
+  return "bindValue" in props || "bindChecked" in props;
 }
 
 /** A style value that is an object of CSS properties (not an array or a Signal). */
@@ -62,7 +59,6 @@ export function findSignalStyleEntry(style: unknown): readonly [string, unknown]
 
 /** Whether `children` is a Signal or an array, the only values `normalizeChild` changes. */
 export function needsChildNormalization(props: HostProps): boolean {
-  if (!("children" in props)) return false;
   const children = props.children;
   return isSignal(children) || Array.isArray(children);
 }
@@ -82,7 +78,7 @@ export function createJsxPropsTransform(
   return (type, props) => {
     // Every other type -- components, `memo`, `forwardRef`, Context, Suspense,
     // lazy, ... -- receives its props exactly as its caller passed them.
-    if (typeof type === "string") return transformHost(type, (props ?? {}) as HostProps);
+    if (typeof type === "string") return transformHost(type, props as HostProps);
     if (type === Fragment) return normalizeChildrenProp(props);
     return props;
   };
