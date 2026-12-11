@@ -174,13 +174,6 @@ function peekBound<T>(source: ReadonlySignal<T>, use: (value: T) => void): void 
   notifyListener(() => use(source.peek()));
 }
 
-/** Surfaces an error from a settle that ran inside another event's listener. */
-function rethrowLater(error: unknown): void {
-  setTimeout(() => {
-    throw error;
-  }, 0);
-}
-
 function areArraysShallowEqual(left: readonly unknown[], right: readonly unknown[]): boolean {
   return left.length === right.length && left.every((value, index) => Object.is(value, right[index]));
 }
@@ -231,14 +224,6 @@ function createBindingSubscription<T>(source: ReadonlySignal<T>, apply: (value: 
   return { dispose: unsubscribe, refresh };
 }
 
-function setAttribute(node: Element, name: string, value: unknown): void {
-  if (value == null) {
-    node.removeAttribute(name);
-  } else {
-    node.setAttribute(name, String(value));
-  }
-}
-
 function setDomProp(node: Element, name: string, value: unknown): void {
   if (name === "hidden" || name === "disabled") {
     // React DOM's rule for boolean attributes: a truthy value (not a function
@@ -250,59 +235,55 @@ function setDomProp(node: Element, name: string, value: unknown): void {
     else node.removeAttribute(name);
     return;
   }
-  setAttribute(node, name === "className" ? "class" : name, value);
+  const attribute = name === "className" ? "class" : name;
+  if (value == null) node.removeAttribute(attribute);
+  else node.setAttribute(attribute, String(value));
 }
 
 /**
- * Writes `value`/`checked` on a controlled-two-way element, skipping the DOM
- * write when it already holds the value being written. A binding update
- * follows signal writes, including keystrokes written by `onChange`, so without
- * this guard every keystroke would re-set a property the DOM already has,
- * moving the caret and disrupting IME composition for no reason.
+ * Writes a text control's `value`, skipping the DOM write when it already holds
+ * the value being written. A binding update follows signal writes, including
+ * keystrokes written by `onChange`, so without this guard every keystroke would
+ * re-set a property the DOM already has, moving the caret and disrupting IME
+ * composition for no reason.
  */
-function setControlledProp(node: Element, name: string, value: unknown): void {
-  if (name === "value") {
-    const select = node as HTMLSelectElement;
-    if (select.tagName === "SELECT") {
-      setSelectValue(select, value);
-      return;
-    }
-    const next = value == null ? "" : String(value);
-    const input = node as HTMLInputElement | HTMLTextAreaElement;
-    if (input.value !== next) {
-      const active = input.ownerDocument.activeElement === input;
-      let start: number | null = null;
-      let end: number | null = null;
-      let direction: "forward" | "backward" | "none" | null = null;
-      if (active) {
-        try {
-          start = input.selectionStart;
-          end = input.selectionEnd;
-          direction = input.selectionDirection;
-        } catch {
-          // Some input types do not expose a text selection API.
-        }
-      }
-      input.value = next;
-      if (active && start !== null && end !== null) {
-        const limit = next.length;
-        try {
-          input.setSelectionRange(Math.min(start, limit), Math.min(end, limit), direction ?? undefined);
-        } catch {
-          // Selection restoration is best-effort for text-like controls.
-        }
+function setTextValue(input: HTMLInputElement | HTMLTextAreaElement, value: unknown): void {
+  const next = value == null ? "" : String(value);
+  if (input.value !== next) {
+    const active = input.ownerDocument.activeElement === input;
+    let start: number | null = null;
+    let end: number | null = null;
+    let direction: "forward" | "backward" | "none" | null = null;
+    if (active) {
+      try {
+        start = input.selectionStart;
+        end = input.selectionEnd;
+        direction = input.selectionDirection;
+      } catch {
+        // Some input types do not expose a text selection API.
       }
     }
-    // The default is what a form reset restores (`form.reset()`, a reset
-    // button, React 19's reset after a form action). Keeping it equal to the
-    // bound value makes a reset land on the signal's value, as React does for a
-    // controlled input by syncing its `value` attribute, instead of reverting to
-    // the first render's value and leaving the DOM and the signal disagreeing.
-    if (input.defaultValue !== next) input.defaultValue = next;
-    return;
+    input.value = next;
+    if (active && start !== null && end !== null) {
+      const limit = next.length;
+      try {
+        input.setSelectionRange(Math.min(start, limit), Math.min(end, limit), direction ?? undefined);
+      } catch {
+        // Selection restoration is best-effort for text-like controls.
+      }
+    }
   }
+  // The default is what a form reset restores (`form.reset()`, a reset
+  // button, React 19's reset after a form action). Keeping it equal to the
+  // bound value makes a reset land on the signal's value, as React does for a
+  // controlled input by syncing its `value` attribute, instead of reverting to
+  // the first render's value and leaving the DOM and the signal disagreeing.
+  if (input.defaultValue !== next) input.defaultValue = next;
+}
+
+/** Writes a checkbox's `checked`, skipping writes the DOM already holds (see `setTextValue`). */
+function setChecked(input: HTMLInputElement, value: unknown): void {
   const next = Boolean(value);
-  const input = node as HTMLInputElement;
   if (input.checked !== next) input.checked = next;
   if (input.defaultChecked !== next) input.defaultChecked = next;
 }
@@ -330,6 +311,10 @@ function bindFormReset(
   return () => root.removeEventListener("reset", onReset, true);
 }
 
+function assertSelectValue(value: unknown, multiple: boolean): void {
+  if (!(multiple ? isStringArray(value) : typeof value === "string")) throw new TypeError("Invalid select bindValue.");
+}
+
 /**
  * `<select multiple>` does not support assigning `.value` directly — the DOM
  * setter only ever selects a single option, silently corrupting the
@@ -337,14 +322,6 @@ function bindFormReset(
  * is per-`<option>` `.selected`, so an array-valued signal (React's own
  * typing for a multi-select) is applied that way instead.
  */
-function isSelectValue(value: unknown, multiple: boolean): boolean {
-  return multiple ? isStringArray(value) : typeof value === "string";
-}
-
-function assertSelectValue(value: unknown, multiple: boolean): void {
-  if (!isSelectValue(value, multiple)) throw new TypeError("Invalid select bindValue.");
-}
-
 function setSelectValue(select: HTMLSelectElement, value: unknown): void {
   const multiple = select.multiple;
   assertSelectValue(value, multiple);
@@ -358,7 +335,7 @@ function setSelectValue(select: HTMLSelectElement, value: unknown): void {
   for (const option of select.options) {
     const selected = values.has(option.value);
     if (multiple && option.selected !== selected) option.selected = selected;
-    // See `setControlledProp`: a form reset restores `defaultSelected`.
+    // See `setTextValue`: a form reset restores `defaultSelected`.
     if (option.defaultSelected !== selected) option.defaultSelected = selected;
   }
 }
@@ -374,10 +351,6 @@ function setSelectValue(select: HTMLSelectElement, value: unknown): void {
  * the signal's current value whenever its `<option>` list changes, closing
  * that gap without requiring the signal to change too.
  */
-function readSelectValue(select: HTMLSelectElement): string | string[] {
-  return select.multiple ? Array.from(select.selectedOptions, (option) => option.value) : select.value;
-}
-
 function bindSelectValue(
   select: HTMLSelectElement,
   source: Signal<unknown>,
@@ -393,7 +366,7 @@ function bindSelectValue(
   };
   const subscription = createBindingSubscription(source, guardedApply);
   const onChange = () => {
-    const attempted = readSelectValue(select);
+    const attempted = select.multiple ? Array.from(select.selectedOptions, (option) => option.value) : select.value;
     handlingChange = true;
     try {
       source.value = attempted;
@@ -470,7 +443,11 @@ function createClickSettler() {
       try {
         flush(true);
       } catch (error) {
-        rethrowLater(error);
+        // A settle that ran inside another click's listener: surface its error
+        // in a task of its own.
+        setTimeout(() => {
+          throw error;
+        }, 0);
       }
       if (input.checked !== native) input.checked = native;
       return native;
@@ -649,13 +626,9 @@ function bindInputValueGroup(
   write: (checked: boolean) => void,
 ): BindingSubscription {
   if (kind === KIND_RADIO_VALUE) {
+    // The check looks only at the other members of the group.
+    assertRadioGroupSource(input, source);
     boundRadioSources.set(input, source);
-    try {
-      assertRadioGroupSource(input, source);
-    } catch (error) {
-      boundRadioSources.delete(input);
-      throw error;
-    }
   }
   const apply = (value: unknown) => {
     // During a user click, the target and its native radio peers wait: the
@@ -673,9 +646,9 @@ function bindInputValueGroup(
   const onClick = (event: MouseEvent) => {
     if (!active || input.disabled) return;
     const native = settler.beginClick(input);
-    if (kind === KIND_RADIO_VALUE) assertRadioGroupSource(input, source);
     let attempted: unknown;
     if (kind === KIND_RADIO_VALUE) {
+      assertRadioGroupSource(input, source);
       if (!native) return;
       attempted = input.value;
     } else {
@@ -760,7 +733,7 @@ function bindInputValueGroup(
  * Forcing a `value` write while an IME composition is in progress can abort
  * the composition outright, independent of whether the string being written
  * happens to match what was typed — the write-skip guard in
- * `setControlledProp` only protects the same-value echo case, not this one.
+ * `setTextValue` only protects the same-value echo case, not this one.
  * `compositionstart`/`compositionend` listeners on the node itself track
  * composition state directly, regardless of whether the component declares
  * its own composition handlers, and a write requested while composing is
@@ -926,18 +899,23 @@ function applyStyle(node: HTMLElement, value: unknown, previousKeys: readonly st
   return nextKeys;
 }
 
+// Between a detach and its deferred teardown (see `NodeBinder`) the node is
+// no longer React's, so writes are held back; a re-attach refreshes instead.
+function whileAttached<T>(binder: NodeBinder, write: (value: T) => void): (value: T) => void {
+  return (value) => {
+    if (binder.attached) write(value);
+  };
+}
+
 function subscribeStylePropertyEntries(
   node: Element,
   source: StylePropertyBinding,
   snapshot: unknown,
-  initialStyleKeys: readonly string[] | undefined,
+  initialStyleKeys: readonly string[],
   binder: NodeBinder,
 ): Subscription {
-  let previousKeys: readonly string[] = initialStyleKeys ?? getInitialStyleKeys(undefined, snapshot);
+  let previousKeys = initialStyleKeys;
   let applied: HostProps = isStyleObject(snapshot) ? { ...snapshot } : {};
-  const whileAttached = (write: (value: unknown) => void) => (value: unknown) => {
-    if (binder.attached) write(value);
-  };
   const subscriptions: BindingSubscription[] = [];
   for (const [key, value] of source.entries) {
     if (!isSignal(value)) continue;
@@ -945,7 +923,7 @@ function subscribeStylePropertyEntries(
       setStyleProperty((node as HTMLElement).style, key, next);
       applied[key] = next;
     };
-    subscriptions.push(createBindingSubscription(value as ReadonlySignal<unknown>, whileAttached(write)));
+    subscriptions.push(createBindingSubscription(value as ReadonlySignal<unknown>, whileAttached(binder, write)));
   }
   return {
     dispose() {
@@ -1048,22 +1026,16 @@ function subscribeBinding(
   initialStyleKeys: readonly string[] | undefined,
   binder: NodeBinder,
 ): Subscription {
-  // Between a detach and its deferred teardown (see `NodeBinder`) the node is
-  // no longer React's, so writes are held back; a re-attach refreshes instead.
-  const whileAttached =
-    <T>(write: (value: T) => void) =>
-    (value: T) => {
-      if (binder.attached) write(value);
-    };
+  // `mountBinding` seeds `initialStyleKeys` for both style kinds.
   switch (kind) {
     case KIND_STYLE: {
-      let previousKeys: readonly string[] = initialStyleKeys ?? [];
+      let previousKeys = initialStyleKeys!;
       let applied: unknown;
       const write = (value: unknown) => {
         applied = value;
         previousKeys = applyStyle(node as HTMLElement, value, previousKeys);
       };
-      const subscription = createBindingSubscription(source as ReadonlySignal<unknown>, whileAttached(write));
+      const subscription = createBindingSubscription(source as ReadonlySignal<unknown>, whileAttached(binder, write));
       return {
         ...subscription,
         // Kept across a re-attach for a newer render: React's diff has just
@@ -1082,18 +1054,18 @@ function subscribeBinding(
       };
     }
     case KIND_STYLE_PROPERTIES:
-      return subscribeStylePropertyEntries(node, source as StylePropertyBinding, snapshot, initialStyleKeys, binder);
+      return subscribeStylePropertyEntries(node, source as StylePropertyBinding, snapshot, initialStyleKeys!, binder);
     case KIND_SELECT_VALUE:
       return bindSelectValue(
         node as HTMLSelectElement,
         source as Signal<unknown>,
-        whileAttached((value: unknown) => setControlledProp(node, "value", value)),
+        whileAttached(binder, (value: unknown) => setSelectValue(node as HTMLSelectElement, value)),
       );
     case KIND_TEXT_VALUE:
       return bindTextValue(
         node as HTMLInputElement | HTMLTextAreaElement,
         source as Signal<unknown>,
-        whileAttached((value: unknown) => setControlledProp(node, "value", value)),
+        whileAttached(binder, (value: unknown) => setTextValue(node as HTMLInputElement, value)),
       );
     case KIND_RADIO_VALUE:
     case KIND_CHECKBOX_GROUP:
@@ -1103,13 +1075,13 @@ function subscribeBinding(
         source as Signal<unknown>,
         kind,
         config![0] as string,
-        whileAttached((checked: boolean) => setInputValueGroupChecked(node as HTMLInputElement, checked)),
+        whileAttached(binder, (checked: boolean) => setInputValueGroupChecked(node as HTMLInputElement, checked)),
       );
     case KIND_CHECKED:
       return bindCheckedValue(
         node as HTMLInputElement,
         source as Signal<unknown>,
-        whileAttached((value: unknown) => setControlledProp(node, "checked", value)),
+        whileAttached(binder, (value: unknown) => setChecked(node as HTMLInputElement, value)),
       );
     case KIND_PROP: {
       let applied: unknown;
@@ -1118,7 +1090,7 @@ function subscribeBinding(
         setDomProp(node, name, value);
       };
       return {
-        ...createBindingSubscription(source as ReadonlySignal<unknown>, whileAttached(write)),
+        ...createBindingSubscription(source as ReadonlySignal<unknown>, whileAttached(binder, write)),
         restore: (rendered) => {
           if (!Object.is(applied, rendered)) write(rendered);
         },
