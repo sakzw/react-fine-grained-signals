@@ -1,32 +1,32 @@
 {
   "signal-only": {
-    "gzip": 4864
+    "gzip": 4672
   },
   "core": {
-    "gzip": 4928
+    "gzip": 4736
   },
   "core+hooks": {
-    "gzip": 7552
+    "gzip": 7104
   },
   "deep": {
-    "gzip": 10752
+    "gzip": 9344
   },
   "deep-collections": {
-    "gzip": 13440
+    "gzip": 11840
   },
   "index-full": {
-    "gzip": 16064
+    "gzip": 14080
   },
   "jsx-runtime": {
-    "gzip": 12288
+    "gzip": 11712
   },
   "full-jsx-child": {
-    "gzip": 12096
+    "gzip": 11584
   },
   "lite-jsx-child": {
-    "gzip": 6016
+    "gzip": 5760
   },
   "utils": {
-    "gzip": 7488
+    "gzip": 7040
   }
 }
