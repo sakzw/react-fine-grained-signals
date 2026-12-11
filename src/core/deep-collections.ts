@@ -144,7 +144,6 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
     shouldTrackDeepRead,
     toRaw,
     proxyToRaw,
-    lookupIdentity,
     runSweep,
     scheduleSweep,
     isPlainObjectOrArray,
@@ -155,6 +154,8 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
   let support: CollectionSupport;
   const unwrap = <T>(value: T): T => prepareDeepValue(value, support);
   const wrap = <T>(value: T): T => wrapDeep(value, support);
+  // Lookups (`get`/`has`/`delete`) compare against the raw keys the collection stores.
+  const normalizeLookupKey = (value: unknown): unknown => (isObjectLike(value) ? (toRaw(value) ?? value) : value);
 
   function isStandardCollection(
     value: unknown,
@@ -331,35 +332,12 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
       if (keyed) notifyCollectionKey(metadata, "values", value);
       notifyCollectionKey(metadata, presence, value);
     };
-    // Lookups (`get`/`has`/`delete`) only need the identity a stored key would
-    // have (see `lookupIdentity`). A carrier first answers with the entry it
-    // was stored as in this collection.
-    const normalizeLookupKey = (value: unknown): unknown => {
-      if (!isObjectLike(value)) return value;
-      return toRaw(value) ?? storedCarrierKey(value) ?? lookupIdentity(value, support);
-    };
-    // A key/member that is a carrier (a plain object holding a deep proxy) is
-    // stored as a normalized clone. Its entry identity is fixed by the first
-    // insertion: later mutation of the caller's object must keep addressing the
-    // same entry, as it does for a native Map/Set, instead of re-cloning the
-    // carrier into a second entry. Entries are per collection and only honored
-    // while the stored clone is still a key/member of it.
-    const carrierKeys = new WeakMap<object, object>();
-    const hasStoredKey = (key: unknown): boolean => native.has.call(raw, key);
-    const storedCarrierKey = (value: object): object | undefined => {
-      const stored = carrierKeys.get(value);
-      return stored !== undefined && hasStoredKey(stored) ? stored : undefined;
-    };
     // Writes validate a new key's whole graph, but a key that already identifies
     // an entry was validated when it was stored, so re-setting it stays O(1).
     // (Weak collections never get here: they use `normalizeWeakKey`.)
     const normalizeWriteKey = (value: unknown): unknown => {
       const existing = normalizeLookupKey(value);
-      if (hasStoredKey(existing)) return existing;
-      const normalized = unwrap(value);
-      if (isObjectLike(value) && normalized !== value && toRaw(value) === undefined)
-        carrierKeys.set(value, normalized as object);
-      return normalized;
+      return native.has.call(raw, existing) ? existing : unwrap(value);
     };
     const lookupKey = weak ? normalizeWeakKey : normalizeLookupKey;
     const writeKey = weak ? normalizeWeakKey : normalizeWriteKey;

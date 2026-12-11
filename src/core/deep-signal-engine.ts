@@ -109,7 +109,6 @@ export type CollectionContext = readonly [
   shouldTrackDeepRead: () => boolean,
   toRaw: (value: unknown) => object | undefined,
   proxyToRaw: WeakMap<object, object>,
-  lookupIdentity: (value: object, support: CollectionSupport | undefined) => unknown,
   runSweep: <M extends SweepState>(metadata: M, plan: SweepPlan<M>, settled?: boolean) => void,
   scheduleSweep: <M extends SweepState>(metadata: M, plan: SweepPlan<M>, yieldToTask: boolean) => void,
   isPlainObjectOrArray: (value: unknown) => value is object,
@@ -153,12 +152,6 @@ function assertExtensible(value: object, support: CollectionSupport | undefined)
   if (!Object.isExtensible(value)) throw deepError(support, "cannot proxy a non-extensible object or array");
 }
 
-function emptyArrayOfLength(length: number): unknown[] {
-  const result: unknown[] = [];
-  result.length = length;
-  return result;
-}
-
 /** A canonical integer string; the caller bounds it to a valid index range. */
 function isArrayIndex(key: PropertyKey): key is string {
   return typeof key === "string" && Number.isInteger(+key) && String(+key) === key;
@@ -197,7 +190,7 @@ const COLLECTION_CONSTRUCTORS = [Map, Set, WeakMap, WeakSet] as unknown as reado
  * the guides tell users not to store such a collection.
  */
 function nonPlainCollectionKind(value: object): CollectionKind | undefined {
-  // Runs once per non-plain object reached by `assertDeepDataGraph`, at write
+  // Runs once per non-plain object reached by `adoptDeepGraph`, at write
   // time only (never on a read), so the four checks stay static.
   if (value instanceof Map) return "Map";
   if (value instanceof Set) return "Set";
@@ -260,12 +253,6 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
   const proxyToRaw = new WeakMap<object, object>();
   const rawToMetadata = new WeakMap<object, PropertyMetadata>();
   const scheduledSweeps = new WeakSet<SweepState>();
-  // A carrier that contains one of our proxies has to be copied before it can be
-  // stored. Remember that copy so assigning the same carrier again preserves the
-  // same identity and aliases, just like assigning an ordinary raw object does.
-  const normalizedProxyCarriers = new WeakMap<object, object>();
-  // The mode each cached carrier copy was made for; `null` is plain `deepSignal`.
-  const carrierSupports = new WeakMap<object, CollectionSupport | null>();
   let collectionSupport: CollectionSupport | undefined;
   const isSpeculative = adapter.isSpeculative ?? (() => false);
   const batchUntracked: <T>(callback: () => T) => T =
@@ -357,29 +344,36 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     throw new TypeError("deepSignal() only accepts plain objects and arrays");
   }
 
-  function assertDeepDataGraph(value: unknown, support: CollectionSupport | undefined): boolean {
-    if (!isObjectLike(value)) return false;
+  /**
+   * Validates everything `value` reaches for storage, then replaces every deep
+   * proxy it holds with its raw target in place, so a carrier (the usual
+   * `{ ...item, done: true }` of an immutable update) is adopted by reference
+   * like any raw object. Nothing is changed until the whole graph has passed,
+   * so a rejected value is left exactly as it was.
+   */
+  function adoptDeepGraph(value: unknown, support: CollectionSupport | undefined): void {
+    if (!isObjectLike(value)) return;
     // An opaque value is stored exactly as given and never inspected, so a
     // proxy inside one stays there.
     const seen = new WeakSet<object>();
     const pending: object[] = [value];
-    let needsNormalization = false;
+    // `[holder, key, raw]` triples for plain slots, and the Maps and Sets that hold a proxy.
+    let slots: unknown[] | undefined;
+    let collections: Array<Map<unknown, unknown> | Set<unknown>> | undefined;
+    // The raw graph behind a proxy was validated when the proxy was created, so
+    // it is not walked again: `{ inner: state.value.large }` costs the carrier,
+    // not the known subtree. A proxy as a carrier's member is not caught by the
+    // check in `prepareDeepValue`, which looks at the assigned value itself.
+    const rawOfProxy = (proxy: object): object | undefined => {
+      const proxied = toRaw(proxy);
+      if (proxied === undefined) return undefined;
+      const wrapped = rawToMetadata.get(proxied);
+      if (wrapped !== undefined && wrapped.support !== support) throw modeError();
+      return proxied;
+    };
 
     while (pending.length > 0) {
-      const current = pending.pop() as object;
-      const wrapperRaw = toRaw(current);
-      if (wrapperRaw !== undefined) {
-        // A proxy that is only a carrier's member is not caught by the check in
-        // `prepareDeepValue`, which looks at the assigned value itself.
-        const wrapped = rawToMetadata.get(wrapperRaw);
-        if (wrapped !== undefined && wrapped.support !== support) throw modeError();
-        // The raw graph was validated when this proxy (or collection view) was
-        // created. Do not walk it again: this makes `{ inner: state.value.large }`
-        // proportional to the new carrier rather than the already-known subtree.
-        needsNormalization = true;
-        continue;
-      }
-      const raw = current;
+      const raw = pending.pop() as object;
       if (seen.has(raw)) continue;
       seen.add(raw);
 
@@ -403,12 +397,17 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
           }
           support[SUPPORT_ASSERT_REACTIVE](raw);
           if (kind === "Map" || kind === "Set") {
+            let holdsProxy = false;
             const inspect = (entry: unknown, key: unknown) => {
-              if (kind === "Map" && isObjectLike(key)) pending.push(key);
-              if (isObjectLike(entry)) pending.push(entry);
+              for (const member of kind === "Map" ? [key, entry] : [entry]) {
+                if (!isObjectLike(member)) continue;
+                if (rawOfProxy(member) !== undefined) holdsProxy = true;
+                else pending.push(member);
+              }
             };
             if (kind === "Map") Map.prototype.forEach.call(raw, inspect);
             else Set.prototype.forEach.call(raw, inspect);
+            if (holdsProxy) (collections ??= []).push(raw as Map<unknown, unknown> | Set<unknown>);
           }
         }
         continue;
@@ -424,206 +423,40 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
         const descriptor = Reflect.getOwnPropertyDescriptor(raw, key);
         if (descriptor !== undefined && "value" in descriptor) {
           const child = descriptor.value;
-          if (isObjectLike(child)) pending.push(child);
+          if (!isObjectLike(child)) continue;
+          const target = rawOfProxy(child);
+          if (target === undefined) pending.push(child);
+          else (slots ??= []).push(raw, key, target);
         }
       }
     }
 
-    return needsNormalization;
-  }
-
-  function matchesNormalizedGraph(source: object, normalized: object, support: CollectionSupport | undefined): boolean {
-    const sources = new WeakMap<object, object>();
-    const targets = new WeakMap<object, object>();
-    const pending: Array<[unknown, unknown]> = [[source, normalized]];
-
-    while (pending.length > 0) {
-      const [currentSource, currentTarget] = pending.pop() as [unknown, unknown];
-      if (typeof currentSource !== "object" || currentSource === null) {
-        if (!Object.is(currentSource, currentTarget)) return false;
-        continue;
+    if (slots !== undefined) {
+      // `{ value }` alone keeps the slot's other attributes.
+      for (let index = 0; index < slots.length; index += 3) {
+        Reflect.defineProperty(slots[index] as object, slots[index + 1] as PropertyKey, { value: slots[index + 2] });
       }
-
-      const wrapperRaw = toRaw(currentSource);
-      if (wrapperRaw !== undefined) {
-        if (wrapperRaw !== currentTarget) return false;
-        continue;
-      }
-      const sourceIsMap = support !== undefined && currentSource instanceof Map;
-      const sourceIsSet = support !== undefined && currentSource instanceof Set;
-      if (sourceIsMap || sourceIsSet) {
-        const targetCollection = currentTarget as object;
-        if (sourceIsMap ? !(targetCollection instanceof Map) : !(targetCollection instanceof Set)) return false;
-        const knownTarget = sources.get(currentSource);
-        if (knownTarget !== undefined) {
-          if (knownTarget !== targetCollection) return false;
-          continue;
-        }
-        const knownSource = targets.get(targetCollection);
-        if (knownSource !== undefined && knownSource !== currentSource) return false;
-        sources.set(currentSource, targetCollection);
-        targets.set(targetCollection, currentSource);
-        if (sourceIsMap) {
-          const sourceEntries = [...(currentSource as Map<unknown, unknown>)];
-          const targetEntries = [...(targetCollection as Map<unknown, unknown>)];
-          if (sourceEntries.length !== targetEntries.length) return false;
-          for (let index = 0; index < sourceEntries.length; index++) {
-            const sourceEntry = sourceEntries[index] as [unknown, unknown];
-            const targetEntry = targetEntries[index] as [unknown, unknown];
-            pending.push([sourceEntry[0], targetEntry[0]], [sourceEntry[1], targetEntry[1]]);
+    }
+    if (collections !== undefined) {
+      // Rebuilt in order. A raw target that is already present keeps its
+      // position and takes the later value, as `set`/`add` on the collection would.
+      const resolve = (member: unknown): unknown => (isObjectLike(member) ? (toRaw(member) ?? member) : member);
+      for (const collection of collections) {
+        if (collection instanceof Map) {
+          const entries: unknown[] = [];
+          Map.prototype.forEach.call(collection, (entry, key) => entries.push(resolve(key), resolve(entry)));
+          Map.prototype.clear.call(collection);
+          for (let index = 0; index < entries.length; index += 2) {
+            Map.prototype.set.call(collection, entries[index], entries[index + 1]);
           }
         } else {
-          const sourceValues = [...(currentSource as Set<unknown>)];
-          const targetValues = [...(targetCollection as Set<unknown>)];
-          if (sourceValues.length !== targetValues.length) return false;
-          for (let index = 0; index < sourceValues.length; index++) {
-            pending.push([sourceValues[index], targetValues[index]]);
-          }
-        }
-        continue;
-      }
-      if (!isPlainObjectOrArray(currentSource)) {
-        if (currentSource !== currentTarget) return false;
-        continue;
-      }
-      if (!isPlainObjectOrArray(currentTarget)) return false;
-
-      const knownTarget = sources.get(currentSource);
-      if (knownTarget !== undefined) {
-        if (knownTarget !== currentTarget) return false;
-        continue;
-      }
-      const knownSource = targets.get(currentTarget);
-      if (knownSource !== undefined && knownSource !== currentSource) return false;
-      sources.set(currentSource, currentTarget);
-      targets.set(currentTarget, currentSource);
-
-      if (
-        Array.isArray(currentSource) !== Array.isArray(currentTarget) ||
-        Object.getPrototypeOf(currentSource) !== Object.getPrototypeOf(currentTarget)
-      ) {
-        return false;
-      }
-      const sourceKeys = Reflect.ownKeys(currentSource);
-      const targetKeys = Reflect.ownKeys(currentTarget);
-      if (sourceKeys.length !== targetKeys.length) return false;
-      // `entries()` rather than a plain index read so `key` is typed as a key
-      // rather than `key | undefined`: `Reflect.ownKeys` returns a dense array,
-      // so every index in range holds one, but only iteration says that in types.
-      for (const [index, key] of sourceKeys.entries()) {
-        if (key !== targetKeys[index]) return false;
-        const sourceDescriptor = Reflect.getOwnPropertyDescriptor(currentSource, key);
-        const targetDescriptor = Reflect.getOwnPropertyDescriptor(currentTarget, key);
-        if (
-          sourceDescriptor === undefined ||
-          targetDescriptor === undefined ||
-          !("value" in sourceDescriptor) ||
-          !("value" in targetDescriptor) ||
-          sourceDescriptor.configurable !== targetDescriptor.configurable ||
-          sourceDescriptor.enumerable !== targetDescriptor.enumerable ||
-          sourceDescriptor.writable !== targetDescriptor.writable
-        ) {
-          return false;
-        }
-        pending.push([sourceDescriptor.value, targetDescriptor.value]);
-      }
-    }
-
-    return true;
-  }
-
-  /**
-   * An array of `length` with no own index properties — holes, not `undefined`s.
-   * `Array.from({ length })` would materialize every index as an own property,
-   * so cloning a sparse carrier produced an array with strictly more own keys
-   * than its source. `matchesNormalizedGraph` compares own keys one-for-one, so
-   * that clone could never match its source again: the carrier cache missed on
-   * every re-assignment, breaking the documented guarantee that assigning the
-   * same carrier twice preserves identity and aliasing.
-   */
-  function cloneReactiveGraph<T>(value: T, support: CollectionSupport | undefined): T {
-    const clones = new WeakMap<object, object>();
-    const created: Array<[object, object]> = [];
-    const pending: object[] = [];
-    const resolve = (current: unknown): unknown => {
-      // A proxy is already an identity-bearing reference to a known raw node.
-      // Keep that raw identity instead of cloning it; this preserves aliases
-      // from the existing deep graph when a proxy is placed in a new carrier.
-      const raw = toRaw(current);
-      if (raw !== undefined) return raw;
-      if (!isObjectLike(current)) return current;
-      const plain = isPlainObjectOrArray(current);
-      const map = support !== undefined && current instanceof Map;
-      const set = support !== undefined && current instanceof Set;
-      if (!plain && !map && !set) return current;
-      const found = clones.get(current);
-      if (found !== undefined) return found;
-      const clone: object = map
-        ? new Map()
-        : set
-          ? new Set()
-          : Array.isArray(current)
-            ? emptyArrayOfLength(current.length)
-            : Object.create(Object.getPrototypeOf(current));
-      clones.set(current, clone);
-      created.push([current, clone]);
-      pending.push(current);
-      return clone;
-    };
-    const resolveCollectionEntry = (current: unknown): unknown => {
-      const raw = toRaw(current);
-      if (raw !== undefined) return raw;
-      if (!isObjectLike(current)) return current;
-      // Collection keys and values that are already raw keep their identity.
-      // If an entry is itself a carrier containing a proxy, clone that carrier
-      // so no proxy can be stored in the raw collection graph.
-      return assertDeepDataGraph(current, support) ? resolve(current) : current;
-    };
-    const root = resolve(value) as T;
-    while (pending.length > 0) {
-      const source = pending.pop() as object;
-      const target = clones.get(source) as object;
-      if (source instanceof Map && target instanceof Map) {
-        for (const [key, entry] of source) {
-          const normalizedKey = resolveCollectionEntry(key);
-          if (target.has(normalizedKey)) throw deepError(support, "collection keys collide after proxy normalization");
-          target.set(normalizedKey, resolveCollectionEntry(entry));
-        }
-      } else if (source instanceof Set && target instanceof Set) {
-        for (const entry of source) {
-          const normalized = resolveCollectionEntry(entry);
-          if (target.has(normalized)) throw deepError(support, "Set members collide after proxy normalization");
-          target.add(normalized);
-        }
-      } else {
-        for (const key of Reflect.ownKeys(source)) {
-          if (Array.isArray(source) && key === "length") continue;
-          const descriptor = Reflect.getOwnPropertyDescriptor(source, key);
-          if (descriptor === undefined) continue;
-          descriptor.value = resolve(descriptor.value);
-          Reflect.defineProperty(target, key, descriptor);
+          const members: unknown[] = [];
+          Set.prototype.forEach.call(collection, (member) => members.push(resolve(member)));
+          Set.prototype.clear.call(collection);
+          for (const member of members) Set.prototype.add.call(collection, member);
         }
       }
     }
-    for (const [source, target] of created) {
-      normalizedProxyCarriers.set(source, target);
-      carrierSupports.set(source, support ?? null);
-    }
-    return root;
-  }
-
-  /**
-   * The identity a lookup (`includes`/`indexOf`, a collection's `has`/`get`/
-   * `delete`) compares against stored raw data: a proxy's raw target, or the
-   * copy a carrier was normalized into for this mode when it was stored. Unlike
-   * a write (`prepareDeepValue`), it does not re-validate the carrier's graph:
-   * that would make every lookup O(graph) and throw for values merely absent.
-   */
-  function lookupIdentity(value: object, support: CollectionSupport | undefined): unknown {
-    const raw = toRaw(value);
-    if (raw !== undefined) return raw;
-    const carrier = normalizedProxyCarriers.get(value);
-    return carrier !== undefined && carrierSupports.get(value) === (support ?? null) ? carrier : value;
   }
 
   function prepareDeepValue<T>(value: T, support: CollectionSupport | undefined): T {
@@ -637,17 +470,8 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       if (existing !== undefined && existing.support !== support) throw modeError();
       return wrapperRaw as T;
     }
-    if (isObjectLike(value)) {
-      const cached = normalizedProxyCarriers.get(value);
-      if (
-        cached !== undefined &&
-        carrierSupports.get(value) === (support ?? null) &&
-        matchesNormalizedGraph(value, cached, support)
-      )
-        return cached as T;
-    }
-    const containsProxy = assertDeepDataGraph(value, support);
-    return containsProxy ? cloneReactiveGraph(value, support) : value;
+    adoptDeepGraph(value, support);
+    return value;
   }
 
   // The graph and caches are factory-local, so runtimes keep independent
@@ -938,7 +762,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
               : function (this: unknown, ...args: unknown[]) {
                   const found = Reflect.apply(method, this, args);
                   if ((found !== -1 && found !== false) || !isObjectLike(args[0])) return found;
-                  args[0] = lookupIdentity(args[0], support);
+                  args[0] = toRaw(args[0]) ?? args[0];
                   return Reflect.apply(method, toRaw(this) ?? this, args);
                 };
             metadata.arrayMethods.set(key, { method, wrapper });
@@ -1104,7 +928,6 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     shouldTrackDeepRead,
     toRaw,
     proxyToRaw,
-    lookupIdentity,
     runSweep,
     scheduleSweep,
     isPlainObjectOrArray,

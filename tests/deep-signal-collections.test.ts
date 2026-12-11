@@ -136,15 +136,25 @@ describe("deepCollectionSignal reactive collections", () => {
     expect(map.value.get("a")).toBe(1);
   });
 
-  it("rejects Map key collisions caused by normalizing this runtime's proxy", () => {
-    const source = deepCollectionSignal({ key: { id: 1 } });
+  it("merges Map keys and Set members that become equal once the proxy is replaced by its raw object", () => {
+    const source = deepCollectionSignal({ key: { id: 1 }, other: { id: 2 } });
     const rawKey = source.peek().key;
     const proxyKey = source.value.key;
     const colliding = new Map<object, number>([
       [rawKey, 1],
+      [source.peek().other, 5],
       [proxyKey, 2],
     ]);
-    expect(() => deepCollectionSignal(colliding)).toThrow(/collide after proxy normalization/);
+    const map = deepCollectionSignal(colliding);
+    // The later write wins the value; the key keeps its first position, as `set` would.
+    expect([...map.peek().entries()]).toEqual([
+      [rawKey, 2],
+      [source.peek().other, 5],
+    ]);
+
+    const members = new Set<object>([proxyKey, source.peek().other, rawKey]);
+    const set = deepCollectionSignal(members);
+    expect([...set.peek()]).toEqual([rawKey, source.peek().other]);
   });
 
   it("wraps nested collection values and preserves aliases and cycles", () => {

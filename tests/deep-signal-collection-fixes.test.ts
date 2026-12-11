@@ -267,11 +267,13 @@ describe("reactive Set set-like argument protocol matches native (C4)", () => {
   });
 });
 
-describe("collection carrier keys keep their first identity (C5)", () => {
+describe("a carrier used as a collection key is the stored key (C5)", () => {
   it("does not duplicate a Map key carrier after the caller mutates it", () => {
     const state = deepCollectionSignal({ users: [{ id: 1 }], map: new Map<object, string>() });
     const key: Record<string, unknown> = { user: state.value.users[0] };
     state.value.map.set(key, "first");
+    expect([...state.peek().map.keys()][0]).toBe(key);
+    expect(key.user).toBe(state.peek().users[0]);
     key.note = "x";
     state.value.map.set(key, "second");
     expect(state.value.map.size).toBe(1);
@@ -301,7 +303,7 @@ describe("collection carrier keys keep their first identity (C5)", () => {
     expect(map.value.get(key)).toBe("second");
   });
 
-  it("stores a fresh clone when the carrier was deleted and is re-added", () => {
+  it("stores the same carrier again when it was deleted and is re-added", () => {
     const state = deepCollectionSignal({ users: [{ id: 1 }], map: new Map<object, string>() });
     const key: Record<string, unknown> = { user: state.value.users[0] };
     state.value.map.set(key, "first");
@@ -310,8 +312,7 @@ describe("collection carrier keys keep their first identity (C5)", () => {
     state.value.map.set(key, "again");
     expect(state.value.map.size).toBe(1);
     expect(state.value.map.get(key)).toBe("again");
-    const [stored] = [...state.value.map.keys()] as Array<Record<string, unknown>>;
-    expect(stored!.note).toBe("x");
+    expect([...state.peek().map.keys()][0]).toBe(key);
   });
 
   it("still rejects an invalid new key", () => {

@@ -496,11 +496,18 @@ describe("deepSignal", () => {
     expect(state.peek().left?.source).toBe(state.peek().source);
     expect(() => structuredClone(state.peek())).not.toThrow();
 
-    carrier.source = { count: 2 };
+    // The carrier is adopted by reference, with its proxy replaced by the raw object.
+    expect(state.peek().left).toBe(carrier);
+    expect(carrier.source).toBe(state.peek().source);
+
+    // Reassigning it is not a change.
+    const seen: unknown[] = [];
+    const stop = effect(() => {
+      seen.push(state.value.right);
+    });
     state.value.right = carrier;
-    expect(state.peek().right).not.toBe(state.peek().left);
-    expect(state.peek().left?.source).toBe(state.peek().source);
-    expect(state.peek().right?.source.count).toBe(2);
+    expect(seen).toHaveLength(1);
+    stop();
   });
 
   it("notifies every deep signal that shares a raw object", () => {
@@ -663,7 +670,7 @@ describe("deepSignal", () => {
       expect(plain.value.slot).toBeUndefined();
     });
 
-    it("does not reuse a carrier copy made for the other kind of signal", () => {
+    it("does not adopt a carrier the other kind of signal already adopted", () => {
       const first = deepSignal({ child: { count: 1 } });
       const carrier = { inner: first.value.child };
       const second = deepSignal({ slot: undefined as unknown });
@@ -1018,10 +1025,6 @@ describe("deepSignal", () => {
       right: undefined as unknown[] | undefined,
     });
 
-    // A carrier containing one of our proxies must be copied before storage;
-    // pre-fix that copy densified the array (`Array.from({ length })`), so the
-    // clone had more own keys than its source and the cache could never match
-    // it again — every re-assignment produced a new identity.
     const carrier: unknown[] = [];
     carrier[3] = state.value.source;
 
@@ -1029,6 +1032,7 @@ describe("deepSignal", () => {
     state.value.right = carrier;
 
     expect(state.peek().left).toBe(state.peek().right);
+    expect(state.peek().left).toBe(carrier);
     expect(state.peek().left?.[3]).toBe(state.peek().source);
     // Holes stay holes rather than becoming own `undefined` properties.
     expect(Object.hasOwn(state.peek().left as object, "0")).toBe(false);
