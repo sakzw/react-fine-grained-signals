@@ -10,20 +10,24 @@ const isObject = (value: unknown): value is object =>
  * Built-in `next` methods always return a fresh ordinary result object whose
  * `done`/`value` are data properties, so reading them can never run user code.
  */
-const NATIVE_ITERATOR_NEXT: ReadonlySet<unknown> = new Set<unknown>(
-  [
-    Object.getPrototypeOf([][Symbol.iterator]()).next,
-    Object.getPrototypeOf(new Map().entries()).next,
-    Object.getPrototypeOf(new Set().values()).next,
-    Object.getPrototypeOf(""[Symbol.iterator]()).next,
-    // Generators are not listed: `yield*` hands back the delegate's result
-    // object as is, which can be any custom result with getters.
-    // Iterator helpers (`values().map(...)`) where the engine provides them.
-    Object.getPrototypeOf(
-      ([].values() as unknown as { map?: (fn: (value: unknown) => unknown) => object }).map?.((value) => value) ?? {},
-    ).next,
-  ].filter((next) => typeof next === "function"),
-);
+// Built on first use (not at module load) so bundles that never call
+// `captureIteration` can drop it.
+let nativeIteratorNext: ReadonlySet<unknown> | undefined;
+const buildNativeIteratorNext = (): ReadonlySet<unknown> =>
+  new Set<unknown>(
+    [
+      Object.getPrototypeOf([][Symbol.iterator]()).next,
+      Object.getPrototypeOf(new Map().entries()).next,
+      Object.getPrototypeOf(new Set().values()).next,
+      Object.getPrototypeOf(""[Symbol.iterator]()).next,
+      // Generators are not listed: `yield*` hands back the delegate's result
+      // object as is, which can be any custom result with getters.
+      // Iterator helpers (`values().map(...)`) where the engine provides them.
+      Object.getPrototypeOf(
+        ([].values() as unknown as { map?: (fn: (value: unknown) => unknown) => object }).map?.((value) => value) ?? {},
+      ).next,
+    ].filter((next) => typeof next === "function"),
+  );
 
 /**
  * Defers `done`/`value` to the moment the loop reads them, each in its own
@@ -67,7 +71,8 @@ export function captureIteration<T>(capture: Capture, getIterable: () => Iterabl
   if (!isObject(iterator)) throw new TypeError("Result of the Symbol.iterator method is not an object");
   // GetIterator reads `next` once and reuses it for the whole loop.
   const next = capture(() => iterator.next);
-  const nativeResults = NATIVE_ITERATOR_NEXT.has(next) || plainResultIteratorNext.has(next as Function);
+  const nativeResults =
+    (nativeIteratorNext ??= buildNativeIteratorNext()).has(next) || plainResultIteratorNext.has(next as Function);
   const forwarded: Iterator<T> & Iterable<T> = {
     next: () => {
       const result = capture(() => Reflect.apply(next, iterator, []) as IteratorResult<T>);
