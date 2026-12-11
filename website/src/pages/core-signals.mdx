@@ -53,7 +53,9 @@ as in Preact signals, it records the versions of what it read and checks them
 on its next read, so those signals never keep it alive: it is garbage collected
 once your code drops it, with no owner or release call. It registers when
 something subscribes, without running its getter again, and unregisters when
-its last subscriber leaves; its next read then runs the getter again.
+its last subscriber leaves. It keeps its cached value then, and its next read
+runs the getter again only if something it read has changed (unless the getter
+created an `effect`, which leaves with the subscription).
 
 Pass `{ get, set }` for a writable computed. The getter stays the source of
 truth; assigning `.value` calls the setter, untracked and inside a batch.
@@ -100,13 +102,15 @@ selected.value = 'admin' // selected.value is 'admin'
 role.value = 'viewer' // selected.value is 'viewer' again
 ```
 
-A `compute` that returns a new object or array on every run drops the write
-whenever it runs again, so return a primitive or a reused object. In a
-component, use `useLinkedSignal`.
+`compute` runs again only when a signal it reads changes, not when a reader
+leaves. A `compute` that returns a new object or array therefore drops the
+write whenever a signal it reads changes, even to a structurally equal result,
+so return a primitive or a reused object. In a component, use
+`useLinkedSignal`.
 
 The comparison happens when the signal is read, against the value at the
-previous read. A source that changes and changes back between two reads, for
-example inside `batch`, keeps the write; once a read has dropped a write, it
+previous read. A source that changes and changes back before anything reads the
+signal, for example inside `batch`, keeps the write; once a read has dropped a write, it
 does not come back. A bound element or a rendering component reads after every
 change, so on screen the write is dropped as soon as the source changes.
 

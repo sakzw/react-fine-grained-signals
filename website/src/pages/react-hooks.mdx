@@ -97,7 +97,9 @@ A `linkedSignal` with a stable identity, following the same dependency rules as
 `useComputed`. It shows `compute`'s value until it is written, and drops the
 written value when that value changes: when a signal `compute` reads changes
 the result, or when the dependency array changes. The latter creates a new
-signal in the same render, so no effect or second render is needed.
+signal in the same render, so no effect or second render is needed. Unlike
+`useComputed`, Fast Refresh keeps the existing signal (and a written value)
+until the dependencies change, so an edited `compute` takes effect only then.
 
 ```tsx
 const selected = useLinkedSignal(() => user?.role ?? 'editor', [user?.role])

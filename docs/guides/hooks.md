@@ -86,6 +86,7 @@ function RolePicker({ user }: { user: User | undefined }) {
 
 - A change in the dependency array creates a new signal during that render, so the written value is dropped without an effect or a second render. The returned signal's identity changes then, as for `useWritableComputed`.
 - A change in a signal `compute` reads drops the written value in place; the identity stays the same.
+- Unlike `useComputed`, Fast Refresh keeps the existing signal, and a value written to it, until the dependencies change, so an edited `compute` takes effect only then.
 
 ## useSignalEffect
 

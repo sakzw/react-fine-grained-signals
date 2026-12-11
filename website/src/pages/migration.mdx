@@ -1,5 +1,34 @@
 # Migration
 
+## From v0.4 to v0.5
+
+v0.5.0 is a breaking release; its API only gains `linkedSignal` and
+`useLinkedSignal`, but behavior changes at the edges. Review the complete
+[v0.5 migration guide](https://github.com/sakzw/react-fine-grained-signals/blob/main/docs/migration/v0.5.md),
+then run your tests against a development build. The short list:
+
+- Upgrade the runtime and the plugin together (`0.5.x` with `0.5.x`).
+- JSX misuse checks run only in the development runtime (`jsxDEV`). Production
+  creates such elements silently: a Signal on a prop that is not bound reaches
+  React as an object, and on a boolean prop renders as `true`. Make sure
+  development builds compile JSX to `jsxDEV`.
+- Assigning a value that holds deep proxies adopts it in place instead of
+  copying it: your object becomes the state's raw object. Assign a copy if you
+  keep using the original.
+- Opaque values holding deep proxies are stored as given; built-in prototype
+  objects other than `Array.prototype` are no longer rejected. A frozen slot
+  holding an object throws when the state is created or assigned, not when read.
+- A failing bound read is logged on every update, with a new message.
+- A Signal `hidden` or `disabled` follows React's boolean attribute rule
+  (`""`, not `"true"`). A signal `disabled` on `button`, `input`, `select`, or
+  `textarea` changes the DOM when React commits, not during the write.
+- A click on a bound checkbox or radio settles once, in the next task, and is
+  no longer reconciled with a second click in the same task; await a task
+  between scripted clicks.
+- A `computed` keeps its cache when its last subscriber leaves, so getters run
+  less often under `<Activity>` and StrictMode.
+- Obsolete unprefixed style names (`boxFlex`, `flexPositive`, ...) get `px`.
+
 ## From v0.3 to v0.4
 
 v0.4.0 is a breaking release. Review the complete

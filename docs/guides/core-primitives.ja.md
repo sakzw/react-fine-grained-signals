@@ -42,7 +42,7 @@ computed<T>(options: { get: () => T; set: (value: T) => void }): Signal<T>
 
 遅延評価される読み取り専用の派生値を作成します。`signal` と同じ `.value` と `.peek()` を公開し、getterが読んだ依存が変化したあと、次の読み取り時に再評価されます。
 
-computedが読んだsignalに登録されるのは、何か（`effect`、`useSignalValue`、tracked component）が購読している間だけです。購読者がいないときは、Preact signalsと同じく読んだもののversionを記録して次の読み取りで確認するので、signalがcomputedを保持し続けることはありません。どこで作ったものでも、持ち主や解放の呼び出しなしに、コードから参照されなくなればgarbage collectされます。何かが購読するとgetterを再実行せずに登録し、最後の購読者が抜けると登録を外します。そのあとの読み取りではgetterを再実行します。購読者がいない間にgetterの中で作った`effect`は、読み取りが返った時点で破棄されます。購読してもgetterは再実行されないため、購読者がつく前に一度読んだcomputedでは、依存が変わるまでそのeffectは存在しません。また、getterの中のeffectから、評価中のcomputedに依存するcomputedを読まないでください。この循環はサポートしておらず、effectで`Computed cycle detected`が投げられたり、1つ前の値が見えたりします。getterの中でsignalに書くことも避けてください。effectのcleanupが、signalに書くgetterを持つcomputedを読むと、そのcleanupの後ろに並んでいるeffectに更新が届かないことがあります。
+computedが読んだsignalに登録されるのは、何か（`effect`、`useSignalValue`、tracked component）が購読している間だけです。購読者がいないときは、Preact signalsと同じく読んだもののversionを記録して次の読み取りで確認するので、signalがcomputedを保持し続けることはありません。どこで作ったものでも、持ち主や解放の呼び出しなしに、コードから参照されなくなればgarbage collectされます。何かが購読するとgetterを再実行せずに登録し、最後の購読者が抜けると登録を外します。このときキャッシュした値は残り、一度も購読されなかったcomputedと同じく、次の読み取りでは読んだものが変わっている場合だけgetterを再実行します。例外はgetterの中で`effect`を作ったcomputedです。そのeffectは購読と一緒に破棄されるため、次の読み取りでgetterを再実行します。購読者がいない間にgetterの中で作った`effect`は、読み取りが返った時点で破棄されます。購読してもgetterは再実行されないため、購読者がつく前に一度読んだcomputedでは、依存が変わるまでそのeffectは存在しません。また、getterの中のeffectから、評価中のcomputedに依存するcomputedを読まないでください。この循環はサポートしておらず、effectで`Computed cycle detected`が投げられたり、1つ前の値が見えたりします。getterの中でsignalに書くことも避けてください。effectのcleanupが、signalに書くgetterを持つcomputedを読むと、そのcleanupの後ろに並んでいるeffectに更新が届かないことがあります。
 
 getterとsetterを持つオブジェクトを渡すと、書き込み可能なcomputedを作成します。getterが値の真偽を決め、`.value`への代入はユーザー定義のsetterを呼びます。別のsignalへ値をコピーするものではありません。setterは依存追跡なし、かつbatch内で実行されるため、setter内で別のsignalを読むことはcomputedの依存にならず、複数の書き込みはsetter完了後に購読者へ通知されます。
 
@@ -92,10 +92,9 @@ console.log(selected.value); // "viewer": 元の値が変わったので、書�
 ```
 
 - `compute`はcomputedのgetterと同じように追跡されます。書き込みが捨てられるのは、読んだsignalのどれかが変わったときではなく、結果が`Object.is`で変わったときです。そのため`() => user.value?.role ?? "editor"`は、`user`が変わっても結果が同じならユーザーの選択を残します。
-- 実行のたびに新しいobjectや配列を返す`compute`では、再実行のたびに書き込みが捨てられます。primitiveを返すか、入力が変わらない間は同じobjectを返してください。
-- 比べるのはsignalを読んだときで、比べる相手は前に読んだときの値です。`batch`の中などで、2回の読み取りの間に元の値が変わって元に戻った場合は、書き込みは残ります。読み取りで一度捨てられた書き込みは、元の値が前の値に戻っても戻りません。bindingした要素や、signalを描画するコンポーネントは変化のたびに読むので、画面の上では元の値が変わった時点で書き込みが捨てられます。
+- `compute`は、computedのgetterと同じく、読んでいるsignalが変わったときだけ再実行されます。読む側が抜けただけ(`<Activity>`で隠れたコンポーネントなど)では再実行されません。そのため新しいobjectや配列を返す`compute`では、読んでいるsignalが変わるたびに、新しい結果が構造上同じでも書き込みが捨てられます。primitiveを返すか、入力が変わらない間は同じobjectを返してください。
+- 比べるのはsignalを読んだときで、比べる相手は前に読んだときの値です。`batch`の中などで、元の値が変わってsignalが読まれないうちに戻った場合は、signalはその変化を見ていないので書き込みが残ります。読み取りで一度捨てられた書き込みは、元の値があとで書き込んだ時の値に戻っても戻りません。bindingした要素や、signalを描画するコンポーネントは変化のたびに読むので、画面の上では元の値が変わった時点で書き込みが捨てられます。
 - 示している値と等しい値を書いても、ほかのsignalと同じく何も通知されません。
-- 元の値が変わる前の書き込みは、元の値があとでその時の値に戻っても捨てられたままです。元の値が変わって、signalが読まれないうちに戻った場合は、signalはその変化を見ていないので書き込みが残ります。
 - `compute`が例外を投げると、computedと同じく読み取りでその例外が投げ直されます。書き込みは例外を投げません。元の値が新しい値で回復したときに捨てられます。
 - 返る`Signal<T>`は`bindValue`、`bindChecked`、select bindingに渡せます。component内では[`useLinkedSignal`](./hooks.ja.md#uselinkedsignal)を使います。
 
@@ -161,7 +160,7 @@ state.value.items.push("second");
 
 - 監視できるのは、`state.value` を経由した代入、削除、標準的な配列操作だけです。
 - `state.peek()` は依存関係を収集しない、読み取り専用のスナップショットです。型は `DeepReadonly<T>` で、objectのpropertyは `readonly`、配列は `ReadonlyArray`、`Map` と `Set` は `ReadonlyMap` と `ReadonlySet` になり、`WeakMap` と `WeakSet` からは `set`、`add`、`delete` が取り除かれます。そのため `state.peek().count = 1` や `state.peek().items.push(x)` はコンパイルエラーです。変更は `state.value` 経由で行ってください。実行時の `peek()` は生のオブジェクトを返すため、型をすり抜けた書き込みは通知されずに失われます。したがって `DeepSignal<T>` は `Signal<T>` ではありません。読み取り用途では、配列やcollectionを含まない `T` なら `ReadonlySignal<T>` として扱えます。
-- ルートにはデータプロパティを持つ変更可能なプレーンオブジェクトまたは配列を渡します。`Map`、`Set`、`WeakMap`、`WeakSet` をルートにすると型エラーになり、実行時は `deepCollectionSignal` を案内する `TypeError` を投げます。アクセサプロパティ、descriptor/prototypeの変更、`freeze`/`seal`は、一部だけリアクティブになる事態を避けるため、v1では拒否されます(拡張不可のオブジェクトも同様です)。
+- ルートにはデータプロパティを持つ変更可能なプレーンオブジェクトまたは配列を渡します。`Map`、`Set`、`WeakMap`、`WeakSet` をルートにすると型エラーになり、実行時は `deepCollectionSignal` を案内する `TypeError` を投げます。アクセサプロパティ、descriptor/prototypeの変更、`freeze`/`seal`は、一部だけリアクティブになる事態を避けるため、v1では拒否されます(拡張不可のオブジェクトも同様です)。書き込み不可かつ再定義不可のプロパティが、stateがリアクティブにするobjectを保持している場合は、proxyとして返せないため、読み取り時ではなく、stateの作成時やそのobjectの代入時に `TypeError` を投げます。primitiveや追跡しない値を保持するものは受け付けます。
 - ネストしたプレーンオブジェクトと配列はリアクティブです。クラスのインスタンス、関数、`Date`、Promise、既存のsignal、そしてネストした `Map`、`Set`、`WeakMap`、`WeakSet` は追跡しない値として扱われ、identityを保ちます。signalが通知するのは、それを保持するプロパティに別の値が代入されたときだけです。**ネストしたcollectionの変更(`state.value.tags.add(x)`)は追跡されず、型の上では変更できてしまいます。** collectionの中身をリアクティブにしたい場合は `deepCollectionSignal` を使ってください。追跡しない値は、入れたものをそのまま保持します(deep proxyもそのまま残ります)。`structuredClone`できるデータが必要な場合は、生のオブジェクトかidを保存してください。
 - prototypeを差し替えた`Map`、`Set`、`WeakMap`、`WeakSet`は、どちらのdeep signalにも保存しないでください。`null`か`Object.prototype`にしたものはentryの見えないplain objectとして、ほかのobjectにしたものはentryを確認しないopaqueな値として扱われます。これを検出すると、空の`Object.create(null)`やDate、classのinstanceの保存がすべて遅くなります。
 - 配列の変更メソッド(`push`、`splice`、`sort` など)は、呼び出し側を変更対象の配列に購読させません。通知されるのは、影響を受けたindex、`length`、keyを読んでいる側だけです。そのため、effect内での `push` によって、そのeffectが以後の `push` のたびに再実行されることはありません。
@@ -174,7 +173,7 @@ state.value.items.push("second");
 deepCollectionSignal<T extends object>(initialValue: T): DeepCollectionSignal<T>
 ```
 
-`deepSignal` が追跡するものに加えて、同一realmの `Map`、`Set`、`WeakMap`、`WeakSet` を、ルートでもネストでも追跡します。別の関数に分けてあるのは、プレーンオブジェクトと配列だけを使うアプリがcollection対応のコードを読み込まないようにするためです(gzipで約3 kB小さくなります)。
+`deepSignal` が追跡するものに加えて、同一realmの `Map`、`Set`、`WeakMap`、`WeakSet` を、ルートでもネストでも追跡します。別の関数に分けてあるのは、プレーンオブジェクトと配列だけを使うアプリがcollection対応のコードを読み込まないようにするためです(gzipで約2.2 kB小さくなります)。
 
 ```ts
 import { deepCollectionSignal } from "react-fine-grained-signals";
@@ -189,7 +188,7 @@ Mapの`get`と`has`はkeyごとに別々に追跡されます。`size`、key ite
 
 plain objectや配列であるcollectionのkey、member、valueはrawで保存され、読み出し時にdeep proxyとして返ります。このruntimeが作ったraw keyとproxy keyは同じentryとして扱います。元のcollectionや`.peek()`からcollectionを変更しても通知されません。Weak collectionの初期entryは走査できないため、reactive proxy経由のmethod呼び出し時にkeyを正規化し、戻り値を遅延wrapします。symbol keyの可否はnative runtimeのWeakMap/WeakSet key規則に従います。同一realmの組み込みcollectionのみ対応します。
 
-deep proxyを含む値(`items.map(...)`、`{ ...item }`、proxyを入れた`Set`や`Map`など。どちらのsignalでも同じです)をdeep stateに代入すると、コピーされずにそのままstateの生のobjectとして採用され、中のproxy(Mapのkey・value、Setのmemberを含む)はその場で生のobjectに置き換えられます。そのため呼び出し側のobjectは書き換えられ、採用後にそのobjectを直接変更しても、他の採用済みobjectと同様に通知されません。すでに存在するkeyや変更のないvalueは再検証されないため、`Map.set(existingKey, value)`がkeyのグラフ全体を走査することはありません。
+deep proxyを含む値(`items.map(...)`、`{ ...item }`など。どちらのsignalでも同じです)をdeep stateに代入すると、コピーされずにそのままstateの生のobjectとして採用され、中のproxyはその場で生のobjectに置き換えられます。そのため呼び出し側のobjectは書き換えられ、採用後にそのobjectを直接変更しても、他の採用済みobjectと同様に通知されません。`deepCollectionSignal`では、proxyを入れた`Map`や`Set`も同じで、Mapのkey・value、Setのmemberが置き換えられ、生のobjectに戻すと等しくなるkeyやmemberは1つにまとめられます(`deepSignal`の`Map`や`Set`は追跡しない値なので、中身は渡したままです)。元のobjectを使い続ける場合はコピーを渡してください。すでに存在するkeyや変更のないvalueは再検証されないため、`Map.set(existingKey, value)`がkeyのグラフ全体を走査することはありません。
 
 リアクティブなSetの`union`、`intersection`、`difference`、`symmetricDifference`は、リアクティブでない通常の`Set`を返します。メンバーは他の読み出し経路と同じで、レシーバのメンバーはdeep proxy、引数にしかないメンバーは引数が保持していた同一性のままです(リアクティブなcollectionのメンバーはproxy、通常の`Set`内のobjectはそのまま)。返されたproxyを変更するとstateが更新されますが、返された`Set`自体への追加・削除はstateに影響しません。引数はネイティブの`GetSetRecord`と同じ順序(`size`、`has`、`keys`を各1回)で検証・読み出しされます。
 

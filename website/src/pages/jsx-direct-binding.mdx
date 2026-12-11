@@ -38,13 +38,15 @@ compile JSX with Babel name the runtime on `@babel/preset-react` instead.
 For an explicit Signal-children-only runtime, use
 `"jsxImportSource": "react-fine-grained-signals/jsx/lite"`. Lite keeps ordinary
 React JSX and fine-grained Signal children, but omits direct attribute and form
-bindings. TypeScript rejects those binding props, and runtime checks report
-unsupported Signal-valued host props passed from JavaScript or spreads. Use the
-default package source when direct bindings are needed.
+bindings. TypeScript rejects those binding props, and in development builds
+(the `jsxDEV` runtime) runtime checks report unsupported Signal-valued host
+props passed from JavaScript or spreads. Production builds skip these checks:
+such a prop reaches React as an object. Use the default package source when
+direct bindings are needed.
 
 Lite saves bytes only if Full is absent from the same eagerly loaded chunk. In
 the repository's `pnpm size` scenarios, the Full JSX runtime with a Signal child is
-11.21 kB gzip and the Lite equivalent is 5.51 kB, about 5.7 kB smaller. Importing
+about 9.9 kB gzip and the Lite equivalent about 5.1 kB, about 4.8 kB smaller. Importing
 both runtimes synchronously loads Full as well, so the saving disappears; a
 lazily imported Full keeps its implementation out of the initial request.
 Results vary with the app and bundler.
@@ -57,6 +59,18 @@ Results vary with the app and bundler.
 - **`style`**, as a whole signal or with signal-valued entries
   (`style={{ color: colorSignal }}`).
 - **Form fields** through `bindValue` and `bindChecked` (below).
+
+A signal `disabled` on a `button`, `input`, `select`, or `textarea` is the one
+prop that goes through React: React drops these elements' mouse handlers while
+the `disabled` it rendered is truthy, so the element alone re-renders when the
+signal changes, and the DOM updates when React commits (a microtask after the
+write) rather than during the write. Switching such an element between a signal
+and a plain `disabled` across renders remounts it.
+
+Misuse such as a binding on the wrong element, a signal passed as `value` or
+`checked`, or a Signal on a prop that is not bound throws in development only.
+Production creates the element without a check, and a Signal on an unbound
+boolean prop (`readOnly`, `required`, `open`, ...) renders as `true`.
 
 Signals passed to React **components** are not unwrapped, and elements whose
 children React handles specially (`<title>`, `<textarea>`, `<style>`) do not

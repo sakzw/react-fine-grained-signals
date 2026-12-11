@@ -86,6 +86,7 @@ function RolePicker({ user }: { user: User | undefined }) {
 
 - 依存配列が変わると、そのrenderで新しいsignalを作るため、effectや2回目のrenderなしで書き込んだ値が捨てられます。このとき、`useWritableComputed`と同じく、返るsignalのidentityが変わります。
 - `compute`が読むsignalが変わったときは、同じsignalのまま書き込んだ値が捨てられます。identityは変わりません。
+- `useComputed`と違い、Fast Refreshは依存配列が変わるまで既存のsignalと書き込んだ値を残します。そのため編集した`compute`が反映されるのは依存配列が変わったときです。
 
 ## useSignalEffect
 

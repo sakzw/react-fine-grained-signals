@@ -34,9 +34,9 @@
 }
 ```
 
-`bindValue`、`bindChecked`、Signal値のhost propsが必要な場合は、既定の `react-fine-grained-signals/jsx` を使ってください。LiteはこれらをTypeScriptで拒否し、JavaScriptやspread経由で渡された場合のruntimeの診断は開発ビルド（`jsxDEV` runtime、`jsx/lite/jsx-dev-runtime`）でのみ行われます。productionでは`bindValue`と`bindChecked`は診断なしで取り除かれ、それ以外のSignal値のpropはobjectとしてReactに渡されます。runtimeでは、Full runtimeがbindingするSignal propをLiteは拒否し、Fullがそのまま渡すもの（後述のカスタム要素）はLiteもそのまま渡します。そのため、fileをruntime間で移しても、要素が受け取る値が黙って変わることはありません。選択はproject単位またはfile単位のopt-inで、既定runtimeとその動作は変わりません。
+`bindValue`、`bindChecked`、Signal値のhost propsが必要な場合は、既定の `react-fine-grained-signals/jsx` を使ってください。LiteはこれらをTypeScriptで拒否し、JavaScriptやspread経由で渡された場合のruntimeの診断は開発ビルド（`jsxDEV` runtime、`jsx/lite/jsx-dev-runtime`）でのみ行われます。productionでは`bindValue`と`bindChecked`は診断なしで取り除かれ、それ以外のSignal値のpropはobjectとしてReactに渡されます。開発時は、Full runtimeがbindingするSignal propをLiteは拒否し、Fullがそのまま渡すもの（後述のカスタム要素）はLiteもそのまま渡します。そのため、fileをruntime間で移しても、要素が受け取る値が黙って変わることはありません。productionビルドではこの確認は行われず、FullがbindingするSignalの`title`は、LiteではobjectとしてReactに渡されます。選択はproject単位またはfile単位のopt-inで、既定runtimeとその動作は変わりません。
 
-Liteの転送量削減は、同じ初回読み込みchunkにFull Runtimeが含まれない場合に限られます。リポジトリの`pnpm size`では、Signalの子を持つFull JSX Runtimeがgzip 11.21 kB、同等のLiteが5.51 kBで、Liteが約5.7 kB小さい結果でした。FullとLiteを同期importするとFullも読み込まれるため削減効果はなくなり、Fullを遅延importすれば初回requestからFull実装を外せます。これらは測定fixture固有の値で、パッケージ全体に共通する保証値ではありません。
+Liteの転送量削減は、同じ初回読み込みchunkにFull Runtimeが含まれない場合に限られます。リポジトリの`pnpm size`では、Signalの子を持つFull JSX Runtimeがgzipで約9.9 kB、同等のLiteが約5.1 kBで、Liteが約4.8 kB小さい結果でした。FullとLiteを同期importするとFullも読み込まれるため削減効果はなくなり、Fullを遅延importすれば初回requestからFull実装を外せます。これらは測定fixture固有の値で、パッケージ全体に共通する保証値ではありません。
 
 Viteはこの2つを `tsconfig.json` から読むため、`vite.config.ts` 側にJSXの設定は不要です。既定の変換でも `@vitejs/plugin-react` を使う場合でも同じで、[`tests/fixtures/consumer-vite`](../../tests/fixtures/consumer-vite)はこれに依存しています。
 
@@ -54,7 +54,7 @@ export default {
 };
 ```
 
-どちらの場合も2つのentry pointが使われます。productionビルドでは `jsx/jsx-runtime`、開発時には `jsx/jsx-dev-runtime` で、本パッケージは両方を提供しています（Liteのruntimeにも `jsx/lite/` の下に同じ組があります）。自動runtimeでは表現できない唯一の形 — prop spreadの後に `key` を書く `<div {...props} key="k" />` — では、TypeScript、Babel、Oxcは `jsxImportSource` のmodule自身から `createElement` をimportする形にフォールバックします。それは `react-fine-grained-signals/jsx`（またはLiteの `react-fine-grained-signals/jsx/lite`）で、同じsignal bindingを持つ `createElement` を提供しています。package rootは `createElement` をexportしなくなりました。
+どちらの場合も2つのentry pointが使われます。productionビルドでは `jsx/jsx-runtime`、開発時には `jsx/jsx-dev-runtime` で、本パッケージは両方を提供しています（Liteのruntimeにも `jsx/lite/` の下に同じ組があります）。自動runtimeでは表現できない唯一の形 — prop spreadの後に `key` を書く `<div {...props} key="k" />` — では、TypeScript、Babel、Oxcは `jsxImportSource` のmodule自身から `createElement` をimportする形にフォールバックします。それは `react-fine-grained-signals/jsx`（またはLiteの `react-fine-grained-signals/jsx/lite`）で、同じsignal bindingを持つ `createElement` を提供しています。この `createElement` は開発ビルドとproductionビルドを区別できないため、開発時も含めて[誤用チェック](#form-binding)を実行しません。package rootは `createElement` をexportしなくなりました。
 
 どちらの形式でも選択されるruntimeは同じで、pragmaは適用範囲を絞るだけです。[`examples/react-router`](../../examples/react-router)は `tsconfig.json` に `jsx` だけを設定して `jsxImportSource` は置かず、2つのコンポーネントをpragmaで有効化しています。
 
@@ -114,7 +114,7 @@ export function Field() {
 }
 ```
 
-`title` または `id` のbindingに `null` / `undefined` を書き込むと、React DOMと同じように属性が削除されます。
+`title` または `id` のbindingに `null` / `undefined` を書き込むと、React DOMと同じように属性が削除されます。`hidden` と `disabled` のbindingは、HTML、SVG、MathMLのどの要素でも、React DOMのboolean属性の規則に従います。truthyな値なら空の値で属性を付け、それ以外なら属性を削除します。`hidden="until-found"` はそのまま書き込みます。そのpropertyを持つカスタム要素(`"disabled" in element`)では、Reactがカスタム要素に対して行うのと同じく、属性ではなくpropertyにsignalの値を設定します。
 
 `button`、`input`、`select`、`textarea` へのsignalの `disabled` だけは、DOMへ直接書き込みません。React DOMは、最後に描画した `disabled` が真の間、その要素の `onClick` などのマウス系のハンドラーを呼びません。そのため、これらの要素は小さなコンポーネントを通して描画され、signalが変わるとその要素だけが再レンダーされます。要素がそうしたハンドラーを持つかどうかにかかわらず同じなので、ハンドラーを付け外ししても要素は変わりません。ownerは再レンダーされません。更新はReactを通るので、DOMが変わるのは書き込みの最中ではなくReactのcommit時(書き込みの次のmicrotask)です。失敗する `computed` のエラーは最も近いError Boundaryに届きます。同じ要素で描画ごとにsignalの `disabled` と通常の値を切り替えると、要素は作り直されます。
 
@@ -180,7 +180,7 @@ function TextField<TMeta>({ value, label }: TextFieldProps<TMeta>) {
 
 bindingは結び付けた各DOM propの所有者にもなります。wrapperが`cloneElement`、Slot、`asChild` patternで同じhost要素へpropsを注入すると、`value`、`checked`、その他のbinding対象attributeがbindingと競合するか、binding側の値で上書きされることがあります。bindingは最終host要素へ置き、競合する値を注入しないでください。無関係なpropsとevent handlerは明示的に合成してください。
 
-host refのattach後にbindingをsubscribeしてsignalの初期値を反映し、その後のsignal更新をownerの再レンダーなしでDOMへ書き込みます。native `input` eventはテキストを、`change` eventはselectの値（multipleでは配列）をsignalへ反映します。`bindChecked`とradio／checkbox groupはtargetのnative `click`でReactのdelegated click handlerより先にsignalを更新するため、そのhandlerとclickから合成される`onChange`は最新のsignal値を読めます。`preventDefault()`でcancelされたclickは、その間にhandlerが別の値を書いていなければevent後に元のsignal値へ戻します。group全体の補正はevent伝播後へ遅らせてReactのsynthetic `onChange`を維持します。`onChange`と`onInput` propsは変更せずReactへ渡します。text inputでは要素上のnative listenerがReactのdelegated handlerより先に実行されます。binding setterは同期的に呼び出しますが、補正のDOM書き込みはeventの伝播後へ遅らせるため、React handlerは入力された文字列を受け取れます。`onChange`には追加処理や正規化の書き込みを記述できます。`onChange`で入力を無視してもsetterはすでに呼ばれているため、入力拒否にはなりません。
+host refのattach後にbindingをsubscribeしてsignalの初期値を反映し、その後のsignal更新をownerの再レンダーなしでDOMへ書き込みます。native `input` eventはテキストを、`change` eventはselectの値（multipleでは配列）をsignalへ反映します。`bindChecked`とradio／checkbox groupはtargetのnative `click`でReactのdelegated click handlerより先にsignalを更新するため、そのhandlerとclickから合成される`onChange`は最新のsignal値を読めます。そのうえで、clickごとに1回の後処理を次のtask(0msの`setTimeout`)に残します。clickが`preventDefault()`でcancelされ、その後signalに何も書き込まれていなければ、後処理は元のsignal値へ戻し、続けてDOM(groupのすべてのmemberを含む)にsignalの値を表示させます。拒否や正規化された書き込みはこの時点でDOMに現れます。それまでclickされた要素はブラウザのchecked状態のままで、Reactのsynthetic `onChange`はこれを前提にしています。clickは、ユーザーの操作と同じく1つのtaskに1回届くものとして扱います。同じtaskの中で`click()`を2回呼び、1回目がcancelされた場合は、それぞれを別々に調整せず、1回目の後処理が2回目を打ち消すことがあります。同期的にclickするテストでは、click同士の間で1 task待ってください。`onChange`と`onInput` propsは変更せずReactへ渡します。text inputでは要素上のnative listenerがReactのdelegated handlerより先に実行されます。binding setterは同期的に呼び出しますが、補正のDOM書き込みはeventの伝播後へ遅らせるため、React handlerは入力された文字列を受け取れます。`onChange`には追加処理や正規化の書き込みを記述できます。`onChange`で入力を無視してもsetterはすでに呼ばれているため、入力拒否にはなりません。
 
 書き込み可能なcomputed bindingではgetterの値を正本とします。input eventが完全に伝播した後、次のtaskでgetterを読みます。DOMに同じeventで入力された値が残っており、getter値と異なる場合だけDOMを補正します。ブラウザによってはnative listener間でmicrotaskを実行し、Reactのdelegated handlerより前に補正されるため、taskへ遅延させます。これにより入力拒否と正規化を扱いながら、新しい入力やReact handlerによるDOM変更への古い補正を避けます。IME composition中はcomposition終了まで補正を遅らせます。
 
@@ -188,15 +188,15 @@ text controlとselectでは同じ値の書き込みを省略します。focused 
 
 SSRではsignalの初期値を対応するdefault valueとして出力します。serverとclientの初期値を一致させてください。hydration時に既存host nodeへbindingをattachしますが、hydration前に行われた編集はsignalの初期値で上書きされる場合があります。
 
-これらのpropsはRFGS JSX runtime（`jsxImportSource: "react-fine-grained-signals/jsx"`）でのみ認識され、DOMへ渡す前に取り除かれます。`value`または`checked`へsignalを渡すとmigration errorになります。direct bindingには`bindValue`/`bindChecked`を使い、React controlled semanticsには`signal.value`を渡してください。
+これらのpropsはRFGS JSX runtime（`jsxImportSource: "react-fine-grained-signals/jsx"`）でのみ認識され、DOMへ渡す前に取り除かれます。開発時は、`value`または`checked`へsignalを渡すとmigration errorになります。direct bindingには`bindValue`/`bindChecked`を使い、React controlled semanticsには`signal.value`を渡してください。
 
-これらの誤用チェック(`bindValue`/`bindChecked`とReactのpropsの競合、未対応のタグやinput typeへのbinding、書き込み不可のbinding source、`name`のないradio、bindできないpropへのSignalの指定)は、開発ビルドの`jsxDEV` runtime(`jsx/jsx-dev-runtime`)でのみ実行され、productionには含まれません。productionではこうした要素も診断なしで作成されます。開発時にJSXを`jsx`へ変換するツールチェーンでは診断が出ません。signalの現在値に対するチェック(select、radio、checkbox groupでの値の形の誤り、optionの`value`の欠落、同じnative groupのradioが別々のsignalにbindされている場合)は、すべてのビルドで実行されます。
+これらの誤用チェック(`bindValue`/`bindChecked`とReactのpropsの競合、未対応のタグやinput typeへのbinding、書き込み不可のbinding source、`name`のないradio、`value`や`checked`へのsignalの指定、それ以外のbindできないpropへのSignalの指定)は、開発ビルドの`jsxDEV` runtime(`jsx/jsx-dev-runtime`)でのみ実行され、productionには含まれません。productionではこうした要素も診断なしで作成されます。bindingを持てないhostに置いたbindingは何もせず、bindingしないpropへのSignalはobjectとしてReactに渡ります。runtimeがbindingしないboolean prop(`readOnly`、`required`、`checked`、`open`、`inert`など。Liteでは`disabled`と`hidden`も)では、そのobjectはsignalの値にかかわらず`true`として描画されます。開発時はthrowします。開発時にJSXを`jsx`へ変換するツールチェーンでは診断が出ません。signalの現在値に対するチェック(select、radio、checkbox groupでの値の形の誤り、optionの`value`の欠落、同じnative groupのradioが別々のsignalにbindされている場合)は、すべてのビルドで実行されます。
 
 
 ## 制約
 
 - allowlistにないevent handlerやその他のhost props（SVGの`r`や`viewBox`など）はdirect bindingされません。allowlistのpropsはSVGやMathMLの要素でも使え、属性として書き込まれます。
-- カスタム要素（tag名に`-`を含む要素）では、allowlist外のpropへ渡したSignalは、`value`と`checked`も含めてそのまま要素へ渡ります。要素はSignalをpropertyとして読めます。allowlistのpropsはほかのhostと同じくbindingされます。それ以外のhostでは、このようなSignalはruntime errorになります。
+- カスタム要素（tag名に`-`を含む要素）では、allowlist外のpropへ渡したSignalは、`value`と`checked`も含めてそのまま要素へ渡ります。要素はSignalをpropertyとして読めます。allowlistのpropsはほかのhostと同じくbindingされます。それ以外のhostでは、このようなSignalは開発時にruntime errorになり、productionではobjectとしてReactに渡ります(上記の誤用チェックを参照)。
 - direct bindingの書き込みはReactのschedulerの外で行われ、実験的な最適化のままです。
 - binding propはレンダーごとに別のwritable signalへ切り替えられます。要素の型は変わらず、子のstateも保たれます。切り替わるのはbindingの付け外しだけです。通常のReact controlledの挙動には`value`/`checked`を使ってください。
 - bindingはhost要素自身のrefを通じて付けられます。渡したrefは、Reactが直接呼ぶ場合とまったく同じように要素を受け取ります。refが安定していれば、bindingが変わらない限り再レンダーで呼び直されることはありません。bindingが変わるのは、bindingが別のsignalや素の値に切り替わったときと、bindingしたpropや `style` が前回のレンダーと異なる値でレンダーされたとき(2回のレンダーの間に書き込みがあった場合)です。このときrefは同じcommitの中で一度外れ、再び付けられます。
@@ -205,7 +205,7 @@ SSRではsignalの初期値を対応するdefault valueとして出力します�
 - 書き込み可能なsignalが必要です。読み取り専用のcomputed signalは `bindValue` や `bindChecked` に使えません。
 - `computed({ get, set })` とwritable `useWritableComputed({ get, set })` は、値の型がfieldと合えばbindingできます。ユーザー入力はsetterを呼び、依存signalの更新はgetterを通してDOMに反映されます。setterが入力を拒否または正規化した場合はgetterを正本としてReact handlerの後にDOMを補正します。getterのみのcomputedは読み取り専用です。
 - SSRとhydrationでは、signalの初期値がサーバーとクライアントで一致するようにしてください。リクエスト固有のsignalを共有のmodule scopeへ置かず、リクエストごとに生成してください。
-- bindingしたcomputed signalのgetterが例外を投げた場合、そのサイクルのDOM書き込みはスキップされ、`console.error` にエラーが記録されます。記録は書き込みごとではなく、連続した失敗のエピソードごとに1回です。メッセージは `"react-fine-grained-signals: a direct signal binding's read threw; skipping this update and leaving the DOM at its last value."` で、`{ cause: error }` が付きます。書き込みはReactのrenderサイクルの外でDOMに届くため、そのエラーを捕まえるError Boundaryはありません。getterが例外を投げ続けている間に、bindingを持つコンポーネントが再レンダーされた場合は、そのrenderの中で読み取るため、エラーは通常のrenderエラーと同じく最も近いError Boundaryに届きます。失敗するcomputedにError Boundaryのセマンティクスが必要な場合は [`useSignalValue`](./hooks.ja.md#usesignalvalue) を使ってください。
+- bindingしたcomputed signalのgetterが例外を投げた場合、その更新のDOM書き込みはスキップされてDOMは直前の値のまま残り、失敗した更新のたびに `console.error` にエラーが記録されます。メッセージは `"react-fine-grained-signals: a render-subscription listener threw; continuing with the remaining listeners."` で、`{ cause: error }` が付きます。書き込みはReactのrenderサイクルの外でDOMに届くため、そのエラーを捕まえるError Boundaryはありません。getterが例外を投げ続けている間に、bindingを持つコンポーネントが再レンダーされた場合は、そのrenderの中で読み取るため、エラーは通常のrenderエラーと同じく最も近いError Boundaryに届きます。失敗するcomputedにError Boundaryのセマンティクスが必要な場合は [`useSignalValue`](./hooks.ja.md#usesignalvalue) を使ってください。
 - *派生* `value` におけるcaretの維持は既知の制約です。現在の状態は[直接バインディングの設計検討docs](../../development/design/direct-binding-value-checked-style.ja.md)を参照してください。
 
 関連: [描画最適化](./rendering-optimization.ja.md)、[JSX制御フローユーティリティ](./control-flow.ja.md)。
