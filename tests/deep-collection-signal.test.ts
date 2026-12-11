@@ -131,8 +131,8 @@ describe("deepCollectionSignal", () => {
       configurable: false,
       enumerable: true,
     }) as { collection: Map<string, number> };
-    const mapState = deepCollectionSignal(withMap);
-    expect(() => mapState.value.collection).toThrow(/non-configurable, non-writable object property/);
+    // The slot is refused when the object is stored, not when it is read.
+    expect(() => deepCollectionSignal(withMap)).toThrow(/non-configurable, non-writable object property/);
 
     const withSet = Object.defineProperty({}, "collection", {
       value: new Set([1]),
@@ -140,8 +140,27 @@ describe("deepCollectionSignal", () => {
       configurable: false,
       enumerable: true,
     }) as { collection: Set<number> };
-    const setState = deepCollectionSignal(withSet);
-    expect(() => setState.value.collection).toThrow(/non-configurable, non-writable object property/);
+    expect(() => deepCollectionSignal(withSet)).toThrow(/non-configurable, non-writable object property/);
+    // Assigned later, or reached lazily through a WeakMap value (first wrap).
+    const holder = deepCollectionSignal({ child: undefined as unknown });
+    expect(() => {
+      holder.value.child = withSet;
+    }).toThrow(/non-configurable, non-writable object property/);
+    const weak = new WeakMap<object, object>();
+    const weakKey = {};
+    weak.set(weakKey, withSet);
+    expect(() => deepCollectionSignal(weak).value.get(weakKey)).toThrow(
+      /non-configurable, non-writable object property/,
+    );
+
+    // A primitive in such a slot needs no substitution, so it still works.
+    const withNumber = Object.defineProperty({}, "count", {
+      value: 3,
+      writable: false,
+      configurable: false,
+      enumerable: true,
+    }) as { count: number };
+    expect(deepCollectionSignal(withNumber).value.count).toBe(3);
 
     // An opaque value needs no substitution, so it is still readable.
     const withDate = Object.defineProperty({}, "at", {

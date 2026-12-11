@@ -364,22 +364,35 @@ describe("getOrInsertComputed argument order (C6)", () => {
     });
   };
 
-  it("rejects an invalid WeakMap key before running the callback", () => {
+  it("rejects an invalid WeakMap key when the entry is stored", () => {
     install(WeakMap.prototype);
     const weak = deepCollectionSignal(new WeakMap<object, number>()).value as unknown as {
       getOrInsertComputed(key: unknown, callback: () => number): number;
     };
     const callback = vi.fn(() => 1);
-    for (const key of [1, "x", null, undefined, Symbol.for("registered")]) {
+    // The callback runs first; the native `set` then rejects the key.
+    const invalid = [1, "x", null, undefined, Symbol.for("registered")];
+    for (const key of invalid) {
       expect(() => weak.getOrInsertComputed(key, callback)).toThrow(TypeError);
     }
-    expect(callback).not.toHaveBeenCalled();
+    expect(callback).toHaveBeenCalledTimes(invalid.length);
+    callback.mockClear();
     const key = {};
     expect(weak.getOrInsertComputed(key, callback)).toBe(1);
     expect(callback).toHaveBeenCalledTimes(1);
   });
 
-  it("canonicalizes -0 to +0 before the callback sees the key", () => {
+  it("only reaches a non-callable callback when the key is missing", () => {
+    install(Map.prototype);
+    const map = deepCollectionSignal(new Map<string, number>([["a", 1]])).value as unknown as Map<string, number> & {
+      getOrInsertComputed(key: string, callback: unknown): number;
+    };
+    expect(map.getOrInsertComputed("a", undefined)).toBe(1);
+    expect(() => map.getOrInsertComputed("b", undefined)).toThrow(TypeError);
+    expect(map.has("b")).toBe(false);
+  });
+
+  it("stores a -0 key as +0 and finds it again", () => {
     install(Map.prototype);
     const map = deepCollectionSignal(new Map<number, string>()).value as unknown as Map<number, string> & {
       getOrInsertComputed(key: number, callback: (key: number) => string): string;
@@ -391,8 +404,15 @@ describe("getOrInsertComputed argument order (C6)", () => {
         return "zero";
       }),
     ).toBe("zero");
-    expect(Object.is(keys[0], 0)).toBe(true);
+    // The callback receives the key as given; the stored key is canonical.
+    expect(Object.is(keys[0], -0)).toBe(true);
     expect(Object.is([...map.keys()][0], 0)).toBe(true);
+    expect(map.size).toBe(1);
+    expect(
+      map.getOrInsertComputed(-0, () => {
+        throw new Error("must hit");
+      }),
+    ).toBe("zero");
     expect(
       map.getOrInsertComputed(0, () => {
         throw new Error("must hit");

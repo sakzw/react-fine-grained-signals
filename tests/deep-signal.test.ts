@@ -1076,22 +1076,50 @@ describe("deepSignal", () => {
   it("reports a non-configurable property through the descriptor trap without breaking invariants", () => {
     // A proxy may not report a different value for a non-configurable,
     // non-writable property: substituting the wrapper makes the engine itself
-    // throw at the call site. `get` refuses such a property with the library's
-    // own error, but refusing here would break `getOwnPropertyDescriptors()`
-    // for the whole object, so the property is reported exactly as it is.
+    // throw at the call site. Such a slot holding an object is refused with the
+    // library's own error when the object is stored or wrapped, so the traps
+    // never meet one.
     const frozenSlot = Object.defineProperty({}, "nested", {
       value: { count: 1 },
       writable: false,
       configurable: false,
       enumerable: true,
     }) as { nested: { count: number } };
-    const frozenState = deepSignal(frozenSlot);
+    const message = /non-configurable, non-writable object property/;
+    expect(() => deepSignal(frozenSlot)).toThrow(message);
+    // Reached through a parent, on creation and on later assignment.
+    expect(() => deepSignal({ child: frozenSlot })).toThrow(message);
+    expect(() => deepSignal({ list: [frozenSlot] })).toThrow(message);
+    const holder = deepSignal({ child: undefined as unknown });
+    expect(() => {
+      holder.value.child = frozenSlot;
+    }).toThrow(message);
+    expect(holder.peek().child).toBeUndefined();
+    expect(() => {
+      holder.value = { child: frozenSlot };
+    }).toThrow(message);
 
-    const descriptor = Object.getOwnPropertyDescriptor(frozenState.value, "nested");
-    expect(descriptor?.value).toBe(frozenState.peek().nested);
-    expect(() => Object.getOwnPropertyDescriptors(frozenState.value)).not.toThrow();
-    // `get` keeps rejecting it with the library's message rather than lying.
-    expect(() => frozenState.value.nested).toThrow(/non-configurable, non-writable object property/);
+    // A primitive in the same kind of slot needs no substitution and works.
+    const frozenPrimitive = Object.defineProperty({}, "count", {
+      value: 1,
+      writable: false,
+      configurable: false,
+      enumerable: true,
+    }) as { count: number };
+    const primitiveState = deepSignal(frozenPrimitive);
+    expect(primitiveState.value.count).toBe(1);
+    expect(Object.getOwnPropertyDescriptor(primitiveState.value, "count")?.value).toBe(1);
+    expect(() => Object.getOwnPropertyDescriptors(primitiveState.value)).not.toThrow();
+    // So does an opaque value.
+    const frozenDate = Object.defineProperty({}, "at", {
+      value: new Date(0),
+      writable: false,
+      configurable: false,
+      enumerable: true,
+    }) as { at: Date };
+    const dateState = deepSignal(frozenDate);
+    expect(dateState.value.at).toBe(frozenDate.at);
+    expect(Object.getOwnPropertyDescriptor(dateState.value, "at")?.value).toBe(frozenDate.at);
 
     // Non-configurable but writable: the invariant permits a substituted
     // value, so this one is wrapped and tracked like any other property.

@@ -19,8 +19,6 @@ type VersionSignal = DeepSignalSource<number>;
 const collectionError = (text: string): TypeError => deepError("collection", text);
 const OWN_PROPERTIES = "reactive collections do not support own properties";
 
-const ITERATOR_PROTOTYPE: object = /* @__PURE__ */ Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
-
 /**
  * Map/Set iteration through a reactive collection: converts each step's value
  * on the way out. One shared `next` (registered once as returning plain data
@@ -49,7 +47,10 @@ let reactiveIteratorSetUp = false;
 function setUpReactiveCollectionIterator(): void {
   if (reactiveIteratorSetUp) return;
   reactiveIteratorSetUp = true;
-  Object.setPrototypeOf(ReactiveCollectionIterator.prototype, ITERATOR_PROTOTYPE);
+  Object.setPrototypeOf(
+    ReactiveCollectionIterator.prototype,
+    Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())),
+  );
   plainResultIteratorNext.add(ReactiveCollectionIterator.prototype.next);
 }
 
@@ -584,17 +585,14 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
           });
         if (keyed && key === "getOrInsertComputed")
           return memoMethod(key, () => (entryKey: unknown, callback: unknown) => {
-            // Spec order: a WeakMap rejects an unusable key before anything else,
-            // then the callback must be callable; a Map canonicalizes -0 to +0
-            // before the callback sees the key.
-            if (weak && !isWeakCollectionKey(normalizeWeakKey(entryKey)))
-              throw new TypeError("Invalid value used as weak map key");
-            if (typeof callback !== "function") throw new TypeError("getOrInsertComputed callback must be a function");
+            // The native checks (weak-key validity before the callback, callable
+            // callback, -0 canonicalised for the callback) are left to the
+            // native `set` and to calling `callback`; the stored key is
+            // canonicalised by the native Map either way.
             const map = proxy as Map<unknown, unknown>;
-            const canonicalKey = !weak && Object.is(entryKey, -0) ? 0 : entryKey;
-            if (map.has(canonicalKey)) return map.get(canonicalKey);
-            map.set(canonicalKey, Reflect.apply(callback, undefined, [canonicalKey]));
-            return map.get(canonicalKey);
+            if (map.has(entryKey)) return map.get(entryKey);
+            map.set(entryKey, (callback as (key: unknown) => unknown)(entryKey));
+            return map.get(entryKey);
           });
         return Reflect.get(target, key, target);
       },

@@ -153,13 +153,6 @@ function assertExtensible(value: object, support: CollectionSupport | undefined)
   if (!Object.isExtensible(value)) throw deepError(support, "cannot proxy a non-extensible object or array");
 }
 
-function assertDataProperties(value: object, support: CollectionSupport | undefined): void {
-  for (const key of Reflect.ownKeys(value)) {
-    const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
-    if (descriptor !== undefined && !("value" in descriptor)) throw deepError(support, ACCESSOR_PROPERTIES);
-  }
-}
-
 function emptyArrayOfLength(length: number): unknown[] {
   const result: unknown[] = [];
   result.length = length;
@@ -204,8 +197,8 @@ const COLLECTION_CONSTRUCTORS = [Map, Set, WeakMap, WeakSet] as unknown as reado
  * the guides tell users not to store such a collection.
  */
 function nonPlainCollectionKind(value: object): CollectionKind | undefined {
-  // Runs on every read of a collection through a proxy, so the four checks
-  // stay static: a loop over the constructors measured slower.
+  // Runs once per non-plain object reached by `assertDeepDataGraph`, at write
+  // time only (never on a read), so the four checks stay static.
   if (value instanceof Map) return "Map";
   if (value instanceof Set) return "Set";
   if (value instanceof WeakMap) return "WeakMap";
@@ -359,6 +352,38 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     if (Array.isArray(value)) return true;
     const prototype = Object.getPrototypeOf(value);
     return prototype === Object.prototype || prototype === null;
+  }
+
+  /**
+   * Whether `wrap()` would hand back something other than `value` itself — a
+   * deep proxy for a plain object/array or a collection.
+   */
+  const isWrappedByValue = (value: unknown, support: CollectionSupport | undefined): boolean =>
+    isPlainObjectOrArray(value) ||
+    (support !== undefined &&
+      (value instanceof Map || value instanceof Set || value instanceof WeakMap || value instanceof WeakSet));
+
+  /**
+   * Runs once per object, when it is validated for storage or first wrapped.
+   * A non-configurable, non-writable slot holding a value `wrap()` replaces
+   * with a proxy is rejected here: a proxy may not report a different value
+   * for such a slot, so neither `get` nor `getOwnPropertyDescriptor` could
+   * honour it. No later write can create one through the proxy (`defineProperty`
+   * and `preventExtensions` throw), so the traps need no check of their own.
+   */
+  function assertDataProperties(value: object, support: CollectionSupport | undefined): void {
+    for (const key of Reflect.ownKeys(value)) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
+      if (descriptor === undefined) continue;
+      if (!("value" in descriptor)) throw deepError(support, ACCESSOR_PROPERTIES);
+      if (
+        descriptor.configurable === false &&
+        descriptor.writable === false &&
+        isWrappedByValue(descriptor.value, support)
+      ) {
+        throw deepError(support, "cannot wrap a non-configurable, non-writable object property");
+      }
+    }
   }
 
   /**
@@ -941,17 +966,6 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     }
   };
 
-  /**
-   * Whether `wrap()` would hand back something other than `value` itself — a
-   * deep proxy for a plain object/array or a collection.
-   * `get` trap uses this to reject a non-configurable, non-writable property
-   * whose value cannot be substituted, before `wrap()` performs the swap.
-   */
-  const isWrappedByValue = (value: unknown, support: CollectionSupport | undefined): boolean =>
-    isPlainObjectOrArray(value) ||
-    (support !== undefined &&
-      (value instanceof Map || value instanceof Set || value instanceof WeakMap || value instanceof WeakSet));
-
   const wrap = <T>(value: T, support: CollectionSupport | undefined): T => {
     const rawValue = (toRaw(value) as T | undefined) ?? value;
     if (!isObjectLike(rawValue)) return rawValue;
@@ -1028,24 +1042,6 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
                 };
             metadata.arrayMethods.set(key, { method, wrapper });
             return wrapper;
-          }
-        }
-
-        // Checked before `wrap()` substitutes anything: collection values are
-        // proxied too, and those proxies are just as unassignable
-        // back through a non-configurable, non-writable slot as a nested proxy
-        // is. Gating this on `isPlainObjectOrArray(result)` let a frozen
-        // Map/Set-valued property past the friendly error and into a raw engine
-        // `TypeError` later on.
-        if (isWrappedByValue(result, metadata.support)) {
-          const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
-          if (
-            descriptor !== undefined &&
-            "value" in descriptor &&
-            descriptor.configurable === false &&
-            descriptor.writable === false
-          ) {
-            throw deepError(support, "cannot wrap a non-configurable, non-writable object property");
           }
         }
 
@@ -1139,19 +1135,10 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
         const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
         if (descriptor === undefined || !("value" in descriptor)) return descriptor;
 
-        // The one value that cannot be substituted. [[GetOwnProperty]] requires
-        // the reported descriptor to be compatible with the target's, and for a
-        // non-configurable, non-writable data property that means reporting the
-        // very same value — a proxy may not lie about it, so the engine throws
-        // at the call site if we swap in a wrapper. `get` refuses such a
-        // property outright rather than hand back an unwrapped reference; here
-        // refusing would break `Object.getOwnPropertyDescriptors()` for the
-        // whole object, so report it exactly as it is, which is also all the
-        // invariant ever lets a caller observe.
-        if (descriptor.configurable === false && descriptor.writable === false) {
-          return descriptor;
-        }
-
+        // A non-configurable, non-writable slot holding a value that would be
+        // swapped for a proxy was rejected by `assertDataProperties`, so any
+        // such slot left here holds a primitive or opaque value that `wrap`
+        // returns unchanged.
         descriptor.value = wrap(descriptor.value, metadata.support);
         return descriptor;
       },
