@@ -31,15 +31,25 @@ import { useSignalValue } from "../react/hooks.js";
  * same facts from the mounted DOM node's `tagName`. It is also half of a
  * binding's identity for `NodeBinder`'s re-attach diff.
  */
+const KIND_PROP = 0;
+const KIND_STYLE = 1;
+const KIND_STYLE_PROPERTIES = 2;
+// The kinds from here on are the two-way ones (`isTwoWayBindingKind`).
+const KIND_SELECT_VALUE = 3;
+const KIND_TEXT_VALUE = 4;
+// From here on the kind binds `checked` state (`defaultChecked` for React).
+const KIND_RADIO_VALUE = 5;
+const KIND_CHECKBOX_GROUP = 6;
+const KIND_CHECKED = 7;
 type BindingKind =
-  | "style"
-  | "style-properties"
-  | "select-value"
-  | "text-value"
-  | "radio-value"
-  | "checkbox-group"
-  | "checked"
-  | "prop";
+  | typeof KIND_PROP
+  | typeof KIND_STYLE
+  | typeof KIND_STYLE_PROPERTIES
+  | typeof KIND_SELECT_VALUE
+  | typeof KIND_TEXT_VALUE
+  | typeof KIND_RADIO_VALUE
+  | typeof KIND_CHECKBOX_GROUP
+  | typeof KIND_CHECKED;
 
 /** The `type` of an `<input>`, as the DOM normalizes it; `undefined` for any other tag. */
 function getInputType(tagName: string, props: HostProps): string | undefined {
@@ -53,24 +63,18 @@ const textBindableInputTypes = new Set<string>(TEXT_BINDABLE_INPUT_TYPES);
 
 function resolveBindingKind(tagName: string, name: string, inputType: string | undefined): BindingKind {
   if (name === "bindValue") {
-    if (tagName === "select") return "select-value";
-    if (inputType === "radio") return "radio-value";
-    if (inputType === "checkbox") return "checkbox-group";
-    return "text-value";
+    if (tagName === "select") return KIND_SELECT_VALUE;
+    if (inputType === "radio") return KIND_RADIO_VALUE;
+    if (inputType === "checkbox") return KIND_CHECKBOX_GROUP;
+    return KIND_TEXT_VALUE;
   }
-  if (name === "bindChecked") return "checked";
-  if (name === "style") return "style";
-  return "prop";
+  if (name === "bindChecked") return KIND_CHECKED;
+  if (name === "style") return KIND_STYLE;
+  return KIND_PROP;
 }
 
 function isTwoWayBindingKind(kind: BindingKind): boolean {
-  return (
-    kind === "select-value" ||
-    kind === "text-value" ||
-    kind === "radio-value" ||
-    kind === "checkbox-group" ||
-    kind === "checked"
-  );
+  return kind >= KIND_SELECT_VALUE;
 }
 
 function isStylePropertyBinding(source: BindingSource): source is StylePropertyBinding {
@@ -85,14 +89,6 @@ function sameBindingSource(a: BindingSource, b: BindingSource): boolean {
     return other !== undefined && key === other[0] && Object.is(value, other[1]);
   });
 }
-
-// The uncontrolled counterpart React reads only at mount, used in place of the
-// controlled prop so React's own input reconciliation never re-asserts a stale
-// signal snapshot over what the direct-binding subscription just wrote.
-const UNCONTROLLED_PROP_NAMES: Record<string, string> = {
-  bindValue: "defaultValue",
-  bindChecked: "defaultChecked",
-};
 
 // CSS properties React treats as unitless: a bound number is written as-is
 // instead of getting a "px" suffix. HTML properties only: the SVG-specific and
@@ -160,7 +156,6 @@ type Binding = readonly [
   snapshot: unknown,
   config?: readonly unknown[],
 ];
-const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 
 export { SignalValue };
 
@@ -192,7 +187,7 @@ function readInitialValue(source: ReadonlySignal<unknown>, kind: BindingKind): u
   // React DOM freezes the style object it is given in development. The signal
   // keeps owning its object (a `deepSignal`'s raw state, for one), so React gets
   // a shallow copy rather than a reference it would freeze out from under it.
-  if (kind === "style" && isStyleObject(value)) {
+  if (kind === KIND_STYLE && isStyleObject(value)) {
     return { ...value };
   }
   return value;
@@ -346,52 +341,32 @@ function setDomProp(node: Element, name: string, value: unknown): void {
   // Tags such as `a`, `script`, `style`, and `title` exist in both HTML and
   // SVG. The JSX factory only sees the tag name, so defer the final namespace
   // decision until React gives us the actual DOM node.
-  if (node.namespaceURI !== HTML_NAMESPACE) {
-    // Boolean attributes follow the HTML path: false removes, true is present.
-    setAttribute(
-      node,
-      name === "className" ? "class" : name,
-      (name === "hidden" || name === "disabled") && value === false ? null : value,
-    );
-    return;
+  if (node.namespaceURI === "http://www.w3.org/1999/xhtml") {
+    // `title`, `id` and `className` reflect their content attributes, so the
+    // attribute write below is the same DOM state. Only the boolean
+    // properties need their own write, because they coerce with `Boolean`.
+    // The `hidden` content attribute also accepts the DOM-native keyword
+    // `"until-found"` (a collapsible, find-in-page-revealable hidden state);
+    // `.hidden = Boolean(...)` would turn that truthy string into a plain
+    // `true`, so the keyword is written as the attribute instead.
+    if (name === "hidden" && value !== "until-found") {
+      (node as HTMLElement).hidden = Boolean(value);
+      return;
+    }
+    // Only controls expose `disabled`, but the runtime remains safe when JSX
+    // places it on another HTML element; that falls through to the attribute.
+    if (name === "disabled" && "disabled" in node) {
+      (node as HTMLButtonElement).disabled = Boolean(value);
+      return;
+    }
   }
-
-  switch (name) {
-    case "title":
-      if (value == null) node.removeAttribute(name);
-      else (node as HTMLElement).title = String(value);
-      return;
-    case "id":
-      if (value == null) node.removeAttribute(name);
-      else (node as HTMLElement).id = String(value);
-      return;
-    case "className":
-      if (value == null) node.removeAttribute("class");
-      else (node as HTMLElement).className = String(value);
-      return;
-    case "hidden":
-      // The `hidden` content attribute also accepts the DOM-native keyword
-      // `"until-found"` (a collapsible, find-in-page-revealable hidden
-      // state) — coercing every value through `Boolean(...)` and the
-      // `.hidden` IDL property would turn that truthy string into a plain
-      // `true`, downgrading it to a hard hide. Writing it as the attribute
-      // directly instead preserves the keyword; every other value keeps
-      // going through `.hidden` so `disabled`-style boolean semantics
-      // (including the false/null/undefined-removes-the-attribute cases)
-      // are unchanged.
-      if (value === "until-found") setAttribute(node, "hidden", value);
-      else (node as HTMLElement).hidden = Boolean(value);
-      return;
-    case "disabled":
-      // Only controls expose this property, but the runtime remains safe when
-      // JSX places it on another HTML element.
-      if ("disabled" in node) (node as HTMLButtonElement).disabled = Boolean(value);
-      else if (value == null || value === false) node.removeAttribute(name);
-      else setAttribute(node, name, value);
-      return;
-    default:
-      setAttribute(node, name, value);
-  }
+  // The attribute path, shared by SVG and the HTML cases above. Boolean
+  // attributes follow the HTML path: false removes, true is present.
+  setAttribute(
+    node,
+    name === "className" ? "class" : name,
+    (name === "hidden" || name === "disabled") && value === false ? null : value,
+  );
 }
 
 /**
@@ -687,7 +662,7 @@ function bindCheckedValue(
   };
 }
 
-type InputValueGroupKind = "radio-value" | "checkbox-group";
+type InputValueGroupKind = typeof KIND_RADIO_VALUE | typeof KIND_CHECKBOX_GROUP;
 type InputValueGroupMember = () => void;
 const inputValueGroupMembers = new WeakMap<object, Set<InputValueGroupMember>>();
 const boundRadioSources = new WeakMap<HTMLInputElement, Signal<unknown>>();
@@ -750,7 +725,7 @@ function assertCheckboxGroupValue(value: unknown): asserts value is string[] {
 }
 
 function assertInputValueGroupValue(value: unknown, kind: InputValueGroupKind): asserts value is string | string[] {
-  if (kind === "checkbox-group") assertCheckboxGroupValue(value);
+  if (kind === KIND_CHECKBOX_GROUP) assertCheckboxGroupValue(value);
   else if (typeof value !== "string") throw new TypeError("Radio bindValue requires a string.");
 }
 
@@ -797,7 +772,7 @@ function bindInputValueGroup(
   write: (checked: boolean) => void,
 ): BindingSubscription {
   const episode: FailureEpisode = { hasReported: false };
-  if (kind === "radio-value") {
+  if (kind === KIND_RADIO_VALUE) {
     boundRadioSources.set(input, source);
     try {
       assertRadioGroupSource(input, source);
@@ -822,9 +797,9 @@ function bindInputValueGroup(
   const onClick = (event: MouseEvent) => {
     if (!active || input.disabled) return;
     const native = settler.beginClick(input);
-    if (kind === "radio-value") assertRadioGroupSource(input, source);
+    if (kind === KIND_RADIO_VALUE) assertRadioGroupSource(input, source);
     let attempted: unknown;
-    if (kind === "radio-value") {
+    if (kind === KIND_RADIO_VALUE) {
       if (!native) return;
       attempted = input.value;
     } else {
@@ -855,7 +830,7 @@ function bindInputValueGroup(
         try {
           if (event.defaultPrevented) {
             const current = source.peek();
-            if (kind === "radio-value") {
+            if (kind === KIND_RADIO_VALUE) {
               if (areFormValuesEqual(current, written)) source.value = previous;
             } else if (isStringArray(current) && isStringArray(previous)) {
               if (areFormValuesEqual(current, written)) {
@@ -898,7 +873,7 @@ function bindInputValueGroup(
       active = false;
       subscription.dispose();
       unregisterMember();
-      if (kind === "radio-value" && boundRadioSources.get(input) === source) boundRadioSources.delete(input);
+      if (kind === KIND_RADIO_VALUE && boundRadioSources.get(input) === source) boundRadioSources.delete(input);
       disposeReset();
       input.removeEventListener("click", onClick);
     },
@@ -1126,20 +1101,14 @@ function applyRef(ref: SupportedRef, node: Element | null): RefCleanup {
 /**
  * One live binding: the tuple it was mounted from, its teardown, and — for a
  * `"style"` binding only — a live accessor for the CSS property keys it has
- * actually applied to the node so far. `undefined` for every other kind.
+ * actually applied to the node so far. Absent for every other kind.
  *
  * This is a getter, not a one-time snapshot, because a style binding's own
  * `previousKeys` keeps changing across its lifetime as its subscription updates; a
  * rebuild reads it just before disposing the binding, so it sees whatever the
  * binding last actually wrote, not what it started with. See `NodeBinder`.
  */
-type MountedBinding = {
-  readonly binding: Binding;
-  readonly dispose: () => void;
-  readonly refresh: (snapshot?: unknown) => void;
-  readonly getStyleKeys: (() => readonly string[]) | undefined;
-  readonly restore: ((snapshot: unknown) => void) | undefined;
-};
+type MountedBinding = Subscription & { readonly binding: Binding };
 
 /** A binding's identity for the re-render diff: same name, source, and kind. */
 // `b` is optional so callers can pass a positional lookup straight in: a
@@ -1174,14 +1143,14 @@ function isSameStyle(a: unknown, b: unknown): boolean {
 function hasSameSnapshot(a: Binding, b: Binding): boolean {
   return (
     isTwoWayBindingKind(a[2]) ||
-    (a[2] === "style" || a[2] === "style-properties" ? isSameStyle(a[3], b[3]) : Object.is(a[3], b[3]))
+    (a[2] === KIND_STYLE || a[2] === KIND_STYLE_PROPERTIES ? isSameStyle(a[3], b[3]) : Object.is(a[3], b[3]))
   );
 }
 
 /** What `subscribeBinding` hands back to `mountBinding`. See `MountedBinding`. */
 type Subscription = BindingSubscription & {
-  readonly getStyleKeys: (() => readonly string[]) | undefined;
-  readonly restore: ((snapshot: unknown) => void) | undefined;
+  readonly getStyleKeys?: () => readonly string[];
+  readonly restore?: (snapshot: unknown) => void;
 };
 
 /**
@@ -1212,15 +1181,14 @@ function subscribeBinding(
       if (binder.attached) write(value);
     };
   switch (kind) {
-    case "style": {
-      if (isStylePropertyBinding(source)) throw new Error("Internal style binding kind mismatch");
+    case KIND_STYLE: {
       let previousKeys: readonly string[] = initialStyleKeys ?? [];
       let applied: unknown;
       const write = (value: unknown) => {
         applied = value;
         previousKeys = applyStyle(node as HTMLElement, value, previousKeys);
       };
-      const subscription = createBindingSubscription(source, whileAttached(write));
+      const subscription = createBindingSubscription(source as ReadonlySignal<unknown>, whileAttached(write));
       return {
         ...subscription,
         // Kept across a re-attach for a newer render: React's diff has just
@@ -1238,57 +1206,37 @@ function subscribeBinding(
         },
       };
     }
-    case "style-properties": {
-      if (!isStylePropertyBinding(source)) throw new Error("Internal style property source mismatch");
-      return subscribeStylePropertyEntries(node, source, snapshot, initialStyleKeys, binder);
-    }
-    case "select-value":
-      return {
-        ...bindSelectValue(
-          node as HTMLSelectElement,
-          source as Signal<unknown>,
-          whileAttached((value: unknown) => setControlledProp(node, "value", value)),
-        ),
-        getStyleKeys: undefined,
-        restore: undefined,
-      };
-    case "text-value":
-      return {
-        ...bindTextValue(
-          node as HTMLInputElement | HTMLTextAreaElement,
-          source as Signal<unknown>,
-          whileAttached((value: unknown) => setControlledProp(node, "value", value)),
-        ),
-        getStyleKeys: undefined,
-        restore: undefined,
-      };
-    case "radio-value":
-    case "checkbox-group": {
-      const optionValue = config?.[0];
-      if (typeof optionValue !== "string") throw new Error("Input value-group binding requires a string option value.");
-      return {
-        ...bindInputValueGroup(
-          node as HTMLInputElement,
-          source as Signal<unknown>,
-          kind,
-          optionValue,
-          whileAttached((checked: boolean) => setInputValueGroupChecked(node as HTMLInputElement, checked)),
-        ),
-        getStyleKeys: undefined,
-        restore: undefined,
-      };
-    }
-    case "checked":
-      return {
-        ...bindCheckedValue(
-          node as HTMLInputElement,
-          source as Signal<unknown>,
-          whileAttached((value: unknown) => setControlledProp(node, "checked", value)),
-        ),
-        getStyleKeys: undefined,
-        restore: undefined,
-      };
-    case "prop": {
+    case KIND_STYLE_PROPERTIES:
+      return subscribeStylePropertyEntries(node, source as StylePropertyBinding, snapshot, initialStyleKeys, binder);
+    case KIND_SELECT_VALUE:
+      return bindSelectValue(
+        node as HTMLSelectElement,
+        source as Signal<unknown>,
+        whileAttached((value: unknown) => setControlledProp(node, "value", value)),
+      );
+    case KIND_TEXT_VALUE:
+      return bindTextValue(
+        node as HTMLInputElement | HTMLTextAreaElement,
+        source as Signal<unknown>,
+        whileAttached((value: unknown) => setControlledProp(node, "value", value)),
+      );
+    case KIND_RADIO_VALUE:
+    case KIND_CHECKBOX_GROUP:
+      // `findHostBindings` always stores the string option value first.
+      return bindInputValueGroup(
+        node as HTMLInputElement,
+        source as Signal<unknown>,
+        kind,
+        config![0] as string,
+        whileAttached((checked: boolean) => setInputValueGroupChecked(node as HTMLInputElement, checked)),
+      );
+    case KIND_CHECKED:
+      return bindCheckedValue(
+        node as HTMLInputElement,
+        source as Signal<unknown>,
+        whileAttached((value: unknown) => setControlledProp(node, "checked", value)),
+      );
+    case KIND_PROP: {
       let applied: unknown;
       const write = (value: unknown) => {
         applied = value;
@@ -1296,7 +1244,6 @@ function subscribeBinding(
       };
       return {
         ...createBindingSubscription(source as ReadonlySignal<unknown>, whileAttached(write)),
-        getStyleKeys: undefined,
         restore: (rendered) => {
           if (!Object.is(applied, rendered)) write(rendered);
         },
@@ -1327,20 +1274,14 @@ function mountBinding(
   staleStyleKeys?: readonly string[],
 ): MountedBinding {
   const initialStyleKeys =
-    binding[2] === "style" || binding[2] === "style-properties"
+    binding[2] === KIND_STYLE || binding[2] === KIND_STYLE_PROPERTIES
       ? getInitialStyleKeys(staleStyleKeys, binding[3])
       : undefined;
-  const { dispose, refresh, getStyleKeys, restore } = subscribeBinding(
-    node,
-    binding[0],
-    binding[1],
-    binding[2],
-    binding[3],
-    binding[4],
-    initialStyleKeys,
-    binder,
+  // `subscribeBinding` returns a fresh object, so it can carry the tuple too.
+  return Object.assign(
+    subscribeBinding(node, binding[0], binding[1], binding[2], binding[3], binding[4], initialStyleKeys, binder),
+    { binding },
   );
-  return { binding, dispose, refresh, getStyleKeys, restore };
 }
 
 /**
@@ -1367,105 +1308,53 @@ function mountBinding(
  * the callback's identity stable whenever the inputs are, so a stable user ref
  * is not churned.
  */
-class NodeBinder {
-  #node: Element;
-  #mounted: MountedBinding[] = [];
-  #token = 0;
-  #detached = false;
-
-  constructor(node: Element) {
-    this.#node = node;
-  }
-
+type NodeBinder = {
   /** Whether React currently has this node attached through a binding ref. */
-  get attached(): boolean {
-    return !this.#detached;
-  }
+  readonly attached: boolean;
+  attach(bindings: readonly Binding[], userRef: SupportedRef): () => void;
+};
 
-  attach(bindings: readonly Binding[], userRef: SupportedRef): () => void {
-    const token = ++this.#token;
-    const wasDetached = this.#detached;
-    this.#detached = false;
-    // Kept bindings may have skipped a write while detached. Each is handed the
-    // snapshot React just committed for its prop (matched by name, which is
-    // unique per element), so a style binding can clear that snapshot's keys.
-    // Only a binding the new render keeps as the same binding refreshes: one it
-    // removed, turned plain, or replaced lost the prop to React's diff (or to
-    // its replacement), and a refresh would write its stale source over that
-    // just before `#sync` disposes it, with nothing left to correct it.
-    if (wasDetached) {
-      for (const entry of this.#mounted) {
-        const next = bindings.find((binding) => binding[0] === entry.binding[0]);
-        if (isSameBinding(entry.binding, next)) entry.refresh(next[3]);
-      }
-    }
-    try {
-      this.#sync(bindings);
-    } catch (error) {
-      // React receives no cleanup from a ref callback that threw, so nothing
-      // would ever release the bindings that did mount on this node.
-      this.#detached = true;
-      this.#dispose();
-      throw error;
-    }
-    let userCleanup: RefCleanup;
-    try {
-      userCleanup = applyRef(userRef, this.#node);
-    } catch (error) {
-      // React gets no cleanup from a ref that threw, and later only calls it
-      // with `null`, which carries no node. Detach now so the bindings just
-      // subscribed do not outlive the element; the error is React's to handle.
-      this.#detach(token, bindings);
-      throw error;
-    }
-    return () => {
-      // A throwing user cleanup is still reported by React, but must not keep
-      // the bindings subscribed to an element React is letting go of.
-      try {
-        if (typeof userCleanup === "function") userCleanup();
-        else applyRef(userRef, null);
-      } finally {
-        this.#detach(token, bindings);
-      }
-    };
-  }
+function createNodeBinder(node: Element): NodeBinder {
+  let mounted: MountedBinding[] = [];
+  let token = 0;
+  let detached = false;
 
   /**
-   * Hands the node back to React for the attach identified by `token`: writes
-   * are held back from now on, and the bindings are disposed in a microtask
-   * unless the same node is attached again first (see the class doc).
+   * Hands the node back to React for the attach identified by `attachToken`:
+   * writes are held back from now on, and the bindings are disposed in a
+   * microtask unless the same node is attached again first (see the binder doc).
    */
-  #detach(token: number, bindings: readonly Binding[]): void {
+  function detach(attachToken: number, bindings: readonly Binding[]): void {
     // React detaches the old ref before attaching the new one, so a newer
     // attach can only exist here if this detach is stale.
-    if (token !== this.#token) return;
-    this.#detached = true;
+    if (attachToken !== token) return;
+    detached = true;
     // React detaches a host's ref right before it diffs the host's props, and
     // that diff starts from the snapshot it was handed, not from what the
     // bindings wrote since. Hand the node back to that snapshot, or a plain
     // value equal to it is skipped and the signal's last value stays in the
-    // DOM. `#mounted` lines up with `bindings` (see `#sync`), and a snapshot
+    // DOM. `mounted` lines up with `bindings` (see `sync`), and a snapshot
     // change gives the element a new ref (`getBindingRef`), so this is the
     // committed one. A re-attach in the same commit refreshes right after.
-    this.#mounted.forEach((entry, index) => entry.restore?.(bindings[index]![3]));
+    mounted.forEach((entry, index) => entry.restore?.(bindings[index]![3]));
     queueMicrotask(() => {
-      if (this.#detached && token === this.#token) this.#dispose();
+      if (detached && attachToken === token) dispose();
     });
   }
 
-  #dispose(): void {
-    const mounted = this.#mounted;
-    this.#mounted = [];
-    for (const binding of mounted) binding.dispose();
+  function dispose(): void {
+    const stale = mounted;
+    mounted = [];
+    for (const binding of stale) binding.dispose();
   }
 
-  #sync(bindings: readonly Binding[]): void {
-    const mounted = this.#mounted;
+  function sync(bindings: readonly Binding[]): void {
+    const current = mounted;
     // The common re-attach — a re-render that changed nothing about the
     // bindings — costs one walk and allocates nothing.
     if (
-      mounted.length === bindings.length &&
-      mounted.every((entry, index) => isSameBinding(entry.binding, bindings[index]))
+      current.length === bindings.length &&
+      current.every((entry, index) => isSameBinding(entry.binding, bindings[index]))
     ) {
       return;
     }
@@ -1473,7 +1362,7 @@ class NodeBinder {
     // Keyed by prop name, which is unique per element: a binding whose source
     // or kind changed under the same name is a rebuild, not a reuse.
     const reusable = new Map<string, MountedBinding>();
-    for (const entry of mounted) reusable.set(entry.binding[0], entry);
+    for (const entry of current) reusable.set(entry.binding[0], entry);
 
     const reused = bindings.map((binding) => {
       const candidate = reusable.get(binding[0]);
@@ -1495,21 +1384,74 @@ class NodeBinder {
     // Everything stale is disposed before anything replacing it is mounted, so
     // a rebuilt binding never briefly holds two live subscriptions on one node.
     for (const stale of reusable.values()) stale.dispose();
-    const node = this.#node;
     const next: MountedBinding[] = [];
     try {
       bindings.forEach((binding, index) => {
-        next.push(reused[index] ?? mountBinding(node, binding, this, staleStyleKeys.get(binding[0])));
+        next.push(reused[index] ?? mountBinding(node, binding, binder, staleStyleKeys.get(binding[0])));
       });
     } catch (error) {
       // Keep every live subscription reachable so `attach` can dispose them:
       // the ones mounted before the throw and the reused ones not yet reached.
       for (const entry of reused) if (entry !== undefined && !next.includes(entry)) next.push(entry);
-      this.#mounted = next;
+      mounted = next;
       throw error;
     }
-    this.#mounted = next;
+    mounted = next;
   }
+
+  const binder: NodeBinder = {
+    get attached(): boolean {
+      return !detached;
+    },
+    attach(bindings, userRef) {
+      const attachToken = ++token;
+      const wasDetached = detached;
+      detached = false;
+      // Kept bindings may have skipped a write while detached. Each is handed the
+      // snapshot React just committed for its prop (matched by name, which is
+      // unique per element), so a style binding can clear that snapshot's keys.
+      // Only a binding the new render keeps as the same binding refreshes: one it
+      // removed, turned plain, or replaced lost the prop to React's diff (or to
+      // its replacement), and a refresh would write its stale source over that
+      // just before `sync` disposes it, with nothing left to correct it.
+      if (wasDetached) {
+        for (const entry of mounted) {
+          const next = bindings.find((binding) => binding[0] === entry.binding[0]);
+          if (isSameBinding(entry.binding, next)) entry.refresh(next[3]);
+        }
+      }
+      try {
+        sync(bindings);
+      } catch (error) {
+        // React receives no cleanup from a ref callback that threw, so nothing
+        // would ever release the bindings that did mount on this node.
+        detached = true;
+        dispose();
+        throw error;
+      }
+      let userCleanup: RefCleanup;
+      try {
+        userCleanup = applyRef(userRef, node);
+      } catch (error) {
+        // React gets no cleanup from a ref that threw, and later only calls it
+        // with `null`, which carries no node. Detach now so the bindings just
+        // subscribed do not outlive the element; the error is React's to handle.
+        detach(attachToken, bindings);
+        throw error;
+      }
+      return () => {
+        // A throwing user cleanup is still reported by React, but must not keep
+        // the bindings subscribed to an element React is letting go of.
+        try {
+          if (typeof userCleanup === "function") userCleanup();
+          else applyRef(userRef, null);
+        } finally {
+          detach(attachToken, bindings);
+        }
+      };
+    },
+  };
+  return binder;
 }
 
 const nodeBinders = new WeakMap<Element, NodeBinder>();
@@ -1526,7 +1468,7 @@ function createBindingRef(
     if (node == null) return;
     let binder = nodeBinders.get(node);
     if (binder === undefined) {
-      binder = new NodeBinder(node);
+      binder = createNodeBinder(node);
       nodeBinders.set(node, binder);
     }
     const cleanup = binder.attach(bindings, userRef);
@@ -1681,27 +1623,27 @@ function findHostBindings(props: HostProps, tagName: string): Binding[] {
       const kind = resolveBindingKind(tagName, name, inputType);
       // Where the binding may go is checked before its signal is read, so a
       // read that throws cannot hide a misplaced binding.
-      if (kind === "text-value") {
+      if (kind === KIND_TEXT_VALUE) {
         if (tagName !== "textarea" && (inputType === undefined || !textBindableInputTypes.has(inputType))) {
           throw new TypeError("bindValue: text-like, number, or range input/textarea/select only.");
         }
-      } else if (kind === "checked" && inputType !== "checkbox") {
+      } else if (kind === KIND_CHECKED && inputType !== "checkbox") {
         throw new TypeError("bindChecked: checkbox only.");
       }
       const initial = readInitialValue(value, kind);
       switch (kind) {
-        case "select-value":
+        case KIND_SELECT_VALUE:
           // The DOM coerces `multiple` the same way when React writes it.
           assertSelectValue(initial, Boolean(props.multiple));
           break;
-        case "radio-value":
-        case "checkbox-group": {
-          const label = kind === "radio-value" ? "Radio" : "Checkbox group";
+        case KIND_RADIO_VALUE:
+        case KIND_CHECKBOX_GROUP: {
+          const label = kind === KIND_RADIO_VALUE ? "Radio" : "Checkbox group";
           // The signal's shape first, as every later read checks it.
           assertInputValueGroupValue(initial, kind);
           if (typeof props.value !== "string")
             throw new TypeError(`${label} bindValue requires a string value option.`);
-          if (kind === "radio-value" && (typeof props.name !== "string" || props.name.length === 0)) {
+          if (kind === KIND_RADIO_VALUE && (typeof props.name !== "string" || props.name.length === 0)) {
             throw new TypeError("Radio bindValue requires a non-empty name.");
           }
           const optionValue = props.value;
@@ -1747,7 +1689,7 @@ function transformHostProps(type: string, inputProps: HostProps): { props: HostP
   // Binding props never reach the DOM, including ones left `undefined`.
   const strayBindingProps = hasBindingPropKey(normalizedProps);
   if (styleProperties !== undefined) {
-    bindings.push(["style", styleProperties.source, "style-properties", styleProperties.snapshot]);
+    bindings.push(["style", styleProperties.source, KIND_STYLE_PROPERTIES, styleProperties.snapshot]);
   }
 
   const childrenNeedNormalization = needsChildNormalization(normalizedProps);
@@ -1768,25 +1710,17 @@ function transformHostProps(type: string, inputProps: HostProps): { props: HostP
     delete props.bindChecked;
   }
   for (const [name, , kind, snapshot] of bindings) {
-    // Only explicit `bindValue`/`bindChecked` bindings use two-way kinds, so
-    // this lookup maps them to their React initialization props. Should a new
-    // kind ever miss the table, keep the previous direct-prop behavior.
-    if (kind === "radio-value" || kind === "checkbox-group") {
-      delete props[name];
-      props.defaultChecked = snapshot;
-      continue;
-    }
-    const uncontrolledName = isTwoWayBindingKind(kind) ? UNCONTROLLED_PROP_NAMES[name] : undefined;
-    if (uncontrolledName !== undefined) {
-      // Leaving the controlled prop in place would keep the element
-      // React-controlled, so an unrelated re-render of the owner would
-      // re-diff and potentially re-write this prop — work relying on an
-      // internal React guard (skipping a same-value write) rather than a
-      // documented one. Substituting the uncontrolled prop instead means
-      // React only ever reads it once, at mount, and never touches this
-      // property again — see development/design/direct-binding-value-checked-style.md.
-      delete props[name];
-      props[uncontrolledName] = snapshot;
+    // Only explicit `bindValue`/`bindChecked` bindings use two-way kinds, and
+    // `strayBindingProps` has already removed those two keys above.
+    // Leaving the controlled prop in place would keep the element
+    // React-controlled, so an unrelated re-render of the owner would
+    // re-diff and potentially re-write this prop — work relying on an
+    // internal React guard (skipping a same-value write) rather than a
+    // documented one. Substituting the uncontrolled counterpart (which React
+    // reads only at mount) means React never touches the property again —
+    // see development/design/direct-binding-value-checked-style.md.
+    if (isTwoWayBindingKind(kind)) {
+      props[kind >= KIND_RADIO_VALUE ? "defaultChecked" : "defaultValue"] = snapshot;
     } else {
       props[name] = snapshot;
     }

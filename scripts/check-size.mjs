@@ -113,7 +113,11 @@ const FORM_BINDING_MARKERS = [
   "Invalid select bindValue.",
 ];
 // `className` is not a marker: both runtimes share the list of directly bound prop names.
-const FULL_ATTRIBUTE_BINDING_MARKERS = ["until-found", "style-properties", "signal props."];
+const FULL_ATTRIBUTE_BINDING_MARKERS = [
+  "until-found",
+  "The full JSX runtime does not support Signal-valued",
+  "signal props.",
+];
 const LITE_BINDING_DIAGNOSTIC_MARKER =
   "The lite JSX runtime supports Signal children only; form bindings require the default JSX runtime.";
 
