@@ -1,6 +1,6 @@
 # v0.5.0 ロードマップ
 
-- 状態: **実装済み・未公開**。下記の変更を`main`に入れた（`8fba034`〜`7c5e618`）。両packageの版を0.5.0にし、`docs/releases/v0.5.0.md`を書いた。publishとtagはまだ。
+- 状態: **2026-12-11にv0.5.0を公開した（npm、tag、GitHub Release、Pages）**。下記の変更を`main`に入れ（`8fba034`〜`7c5e618`）、両packageの版を0.5.0にして`docs/releases/v0.5.0.md`を書いた（`fd45bb2`）。
 - 方針: 破壊的変更あり。APIの追加は`linkedSignal`と`useLinkedSignal`だけで、ほかは端の挙動の変更とバンドルの縮小。利用者向けの一覧は[v0.5移行ガイド](../../docs/migration/v0.5.ja.md)と[release notes](../../docs/releases/v0.5.0.md)にある。
 
 ## 入れたもの
@@ -81,3 +81,13 @@ transformは2129件が通った。esbuild adapterのテスト1件は5秒のtimeo
   | utils | 7.26 | 6.58 |
 
 - `website/README.md`のstandalone modeの手順を`^0.5.0`にした。`website/pnpm-lock.yaml`の同梱tarballの記録は0.4.1のまま。CIは`--no-frozen-lockfile`で入れ直す。
+
+## v0.5.0の公開（2026-12-11）
+
+- 公開の前に、`origin`にpushしていなかった29コミットのauthorとcommitterの日時を、メンテナの依頼で公開当日に揃えた。ハッシュが変わったので、この記録とコミットメッセージにあるハッシュを書き換えた。pushした`fd45bb2`で、GitHub CIのTest、E2E、Website CI、Verify actions lockfileがすべて成功した。
+- 手元の`~/.npmrc`のtokenが失効していた（`whoami`が401）。`pnpm login`でweb認証し直した。
+- Claude Codeの端末から`pnpm publish`すると、2FAの確認で`ERR_PNPM_OTP_NON_INTERACTIVE`になって止まった（送信前なので何も公開されていない）。両packageはメンテナが手元の端末から`pnpm publish`した。runtimeを先に出した。
+- npmで両方の0.5.0が見えるまで約150秒、tarballが取れるまでさらに約2分かかった。pluginのpeerは`react-fine-grained-signals: ^0.5.0`、`latest`は0.5.0。
+- `fd45bb2`に`v0.5.0`のtag（lightweight）をpushした。`release.yml`がGitHub Releaseを作り（Latest）、`Deploy Website`がPagesを更新した（トップページが「documents v0.5.0」）。どちらも成功した。
+- 空のdirectoryにnpmから両packageの0.5.0とReact 19を入れて確かめた。`linkedSignal`の書き込みは、最後の読み手が離れても残り（`42`）、sourceが変わると捨てられる（`2`）。`isSignal`は`linkedSignal`に`true`を返す。`jsx/jsx-runtime`、`jsx/lite/jsx-runtime`、pluginの`/vite` entryも読み込めた。
+- 手元のNodeは26.14.0で、`devEngines`の26.15.0より古い（`onFail: warn`なので警告だけ）。
