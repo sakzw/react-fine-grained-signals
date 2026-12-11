@@ -3158,7 +3158,7 @@ describe("M17.4 form binding review fixes", () => {
     expect(select.value).toBe("a");
   });
 
-  it("reverts only the canceled option when another group member is clicked in the same task", async () => {
+  it("reverts the canceled option and keeps another group member clicked in the next task", async () => {
     const tags = signal<string[]>([]);
     render(
       <form>
@@ -3174,6 +3174,9 @@ describe("M17.4 form binding review fixes", () => {
       </form>,
     );
     fireEvent.click(screen.getByLabelText("tag x"));
+    await nextTask();
+    expect(tags.value).toEqual([]);
+    expect((screen.getByLabelText("tag x") as HTMLInputElement).checked).toBe(false);
     fireEvent.click(screen.getByLabelText("tag y"));
     await nextTask();
     expect(tags.value).toEqual(["y"]);

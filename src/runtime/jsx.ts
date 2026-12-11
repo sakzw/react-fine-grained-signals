@@ -407,55 +407,15 @@ function bindSelectValue(
 }
 
 /**
- * The settle a checkbox or radio click leaves for the next task. React 19
+ * A checkbox or radio click leaves a settle for the next task. React 19
  * synthesizes their onChange from the bubbling click, so a binding writes the
  * signal at the click target and settles afterwards: it reverts a canceled
  * click (`preventDefault()`; the browser restores the checked state only after
- * dispatch) and shows a rejected, normalized or throwing write. Before the
- * next click only the signal revert runs (`revertOnly`): the DOM already holds
- * that click's native state, which a refresh would undo.
- */
-type ClickSettle = (revertOnly: boolean) => void;
-
-function createClickSettler() {
-  let pending: ClickSettle | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const flush = (revertOnly = false) => {
-    if (timer !== undefined) clearTimeout(timer);
-    timer = undefined;
-    const settle = pending;
-    pending = undefined;
-    settle?.(revertOnly);
-  };
-  return {
-    flush,
-    schedule(settle: ClickSettle) {
-      pending = settle;
-      timer = setTimeout(() => flush(), 0);
-    },
-    /**
-     * The start of every click: runs a settle still waiting from a canceled
-     * earlier click in the same task without letting it undo this click, which
-     * the browser has already applied. Returns that native checked state.
-     */
-    beginClick(input: HTMLInputElement): boolean {
-      const native = input.checked;
-      try {
-        flush(true);
-      } catch (error) {
-        // A settle that ran inside another click's listener: surface its error
-        // in a task of its own.
-        setTimeout(() => {
-          throw error;
-        }, 0);
-      }
-      if (input.checked !== native) input.checked = native;
-      return native;
-    },
-  };
-}
-
-/**
+ * dispatch) unless the signal was written again meanwhile, and shows a
+ * rejected, normalized or throwing write. One click per task is assumed: a
+ * second click before the settle (scripted `click()` calls) is not reconciled
+ * with a canceled first one.
+ *
  * A click's own write skips the clicked input (React's delegated handlers
  * still compare its checked state; the settle shows the result), so keep the
  * browser reset default current here without touching `checked`.
@@ -474,14 +434,13 @@ function bindCheckedValue(
 ): BindingSubscription {
   let active = true;
   let clicking = false;
-  const settler = createClickSettler();
   const apply = (value: unknown) => {
     if (!clicking) write(value);
   };
   const subscription = createBindingSubscription(source, apply);
   const onClick = (event: MouseEvent) => {
     if (!active || input.disabled) return;
-    const attempted = settler.beginClick(input);
+    const attempted = input.checked;
     const previous = source.peek();
     let written: unknown = previous;
     clicking = true;
@@ -492,14 +451,14 @@ function bindCheckedValue(
       clicking = false;
       // The signal revert runs even if the control unmounted meanwhile
       // (`write` skips a detached node).
-      settler.schedule((revertOnly) => {
+      setTimeout(() => {
         try {
           if (event.defaultPrevented && areFormValuesEqual(source.peek(), written)) source.value = previous;
         } finally {
           // Not after dispose: the node may now show another source.
-          if (active && !revertOnly) peekBound(source, write);
+          if (active) peekBound(source, write);
         }
-      });
+      }, 0);
     }
     syncClickedDefault(input, Boolean(written));
   };
@@ -640,12 +599,11 @@ function bindInputValueGroup(
   };
   const subscription = createBindingSubscription(source, apply);
   let active = true;
-  const settler = createClickSettler();
   const refreshGroup = () => peekBound(source, apply);
   const unregisterMember = registerInputValueGroupMember(source, refreshGroup);
   const onClick = (event: MouseEvent) => {
     if (!active || input.disabled) return;
-    const native = settler.beginClick(input);
+    const native = input.checked;
     let attempted: unknown;
     if (kind === KIND_RADIO_VALUE) {
       assertRadioGroupSource(input, source);
@@ -669,42 +627,19 @@ function bindInputValueGroup(
       written = source.peek();
     } finally {
       groupClickTargets.delete(source);
-      // The settle (see `ClickSettle`) synchronizes every member, including
+      // The settle (see `syncClickedDefault`) synchronizes every member, including
       // one in another root. It also runs if the control unmounts in the
       // meantime, so a canceled click that hides its control still leaves the
       // signal unchanged.
-      settler.schedule((revertOnly) => {
+      setTimeout(() => {
         // Even a throwing revert setter must leave the members showing the
         // signal's actual value.
         try {
-          if (event.defaultPrevented) {
-            const current = source.peek();
-            if (kind === KIND_RADIO_VALUE) {
-              if (areFormValuesEqual(current, written)) source.value = previous;
-            } else if (isStringArray(current) && isStringArray(previous)) {
-              if (areFormValuesEqual(current, written)) {
-                // Nothing else touched the group: restore exactly.
-                source.value = previous;
-              } else {
-                // Revert only this option's membership, so a later click on
-                // another member in the same task is kept.
-                const wasMember = previous.includes(optionValue);
-                if (current.includes(optionValue) !== wasMember) {
-                  if (wasMember) {
-                    const next = [...current];
-                    next.splice(Math.min(previous.indexOf(optionValue), next.length), 0, optionValue);
-                    source.value = next;
-                  } else {
-                    source.value = current.filter((value) => value !== optionValue);
-                  }
-                }
-              }
-            }
-          }
+          if (event.defaultPrevented && areFormValuesEqual(source.peek(), written)) source.value = previous;
         } finally {
-          if (!revertOnly) refreshInputValueGroup(source);
+          refreshInputValueGroup(source);
         }
-      });
+      }, 0);
     }
     syncClickedDefault(input, isInputValueGroupChecked(written, kind, optionValue));
   };

@@ -52,7 +52,7 @@ describe("J1: bindChecked source switch from its own handler", () => {
   });
 });
 
-describe("J2: second click in the same task after a canceled click", () => {
+describe("J2: a click in the next task after a canceled click", () => {
   it("keeps the second toggle of a bindChecked checkbox", async () => {
     const s = signal(false);
     let n = 0;
@@ -66,10 +66,11 @@ describe("J2: second click in the same task after a canceled click", () => {
       />,
     );
     const el = container.querySelector("input")!;
-    act(() => {
-      el.click();
-      el.click();
-    });
+    act(() => el.click());
+    await tick();
+    expect(el.checked).toBe(false);
+    expect(s.value).toBe(false);
+    act(() => el.click());
     await tick();
     expect(el.checked).toBe(true);
     expect(s.value).toBe(true);
@@ -93,10 +94,10 @@ describe("J2: second click in the same task after a canceled click", () => {
       </div>,
     );
     const b = container.querySelectorAll("input")[1]!;
-    act(() => {
-      b.click();
-      b.click();
-    });
+    act(() => b.click());
+    await tick();
+    expect(s.value).toBe("a");
+    act(() => b.click());
     await tick();
     expect(s.value).toBe("b");
     expect(b.checked).toBe(true);
@@ -116,10 +117,11 @@ describe("J2: second click in the same task after a canceled click", () => {
       />,
     );
     const el = container.querySelector("input")!;
-    act(() => {
-      el.click();
-      el.click();
-    });
+    act(() => el.click());
+    await tick();
+    expect(el.checked).toBe(false);
+    expect(s.value).toEqual([]);
+    act(() => el.click());
     await tick();
     expect(el.checked).toBe(true);
     expect(s.value).toEqual(["a"]);
@@ -153,7 +155,7 @@ describe("J3: canceled uncheck restores the checkbox group exactly", () => {
     expect(s.value).toEqual(["a", "a", "b"]);
   });
 
-  it("reinserts at the original index when the group changed meanwhile", async () => {
+  it("does not revert when the group changed meanwhile, and the DOM follows the signal", async () => {
     const s = signal(["x", "a", "y"]);
     const { container } = mount(
       <input
@@ -173,7 +175,10 @@ describe("J3: canceled uncheck restores the checkbox group exactly", () => {
     );
     act(() => container.querySelector("input")!.click());
     await tick();
-    expect(s.value).toEqual(["x", "a", "y", "z"]);
+    // The signal changed after the click, so the settle leaves it alone and the
+    // DOM follows the signal (the canceled uncheck of "a" stays in the value).
+    expect(s.value).toEqual(["x", "y", "z"]);
+    expect(container.querySelector("input")!.checked).toBe(false);
   });
 });
 
