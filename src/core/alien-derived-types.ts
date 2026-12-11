@@ -23,9 +23,10 @@ export interface RuntimeNode extends Omit<ReactiveNode, "deps" | "depsTail" | "s
   cleanup?: (() => unknown) | undefined;
   /**
    * Set exactly when a computed has no subscriber ("detached"): it then holds
-   * no graph links and keeps what its last evaluation read instead, as flat
-   * `[node, renderRevision, ...]` pairs. `checkedAt` is the write version at
-   * which those pairs last matched.
+   * no graph links and keeps what it read instead, as flat
+   * `[node, renderRevision, ...]` pairs: those of its last detached run, or,
+   * when it detached clean, its links at that moment. `checkedAt` is the write
+   * version at which those pairs last matched.
    */
   snapshot?: Array<RuntimeNode | number> | undefined;
   checkedAt?: number | undefined;

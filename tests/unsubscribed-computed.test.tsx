@@ -3,7 +3,7 @@
 
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { StrictMode, Suspense, use, useEffect } from "react";
+import { Activity, StrictMode, Suspense, use, useEffect } from "react";
 import { renderToString } from "react-dom/server";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -112,7 +112,7 @@ describe("a computed with no subscriber", () => {
     expect(linksToSources(inner)).toBe(false);
   });
 
-  it("links without re-running when subscribed, and unlinks dirty when the last subscriber leaves", () => {
+  it("links without re-running when subscribed, and keeps its cache when the last subscriber leaves", () => {
     const source = signal(1);
     let innerRuns = 0;
     let outerRuns = 0;
@@ -139,23 +139,24 @@ describe("a computed with no subscriber", () => {
     expect(linkedFromSources(source)).toBe(false);
     expect(linkedFromSources(inner)).toBe(false);
     expect(linksToSources(outer)).toBe(false);
-    // Unlinking drops the cache, as v0.3 did: the next read runs the getters
-    // again, and caches without links from then on.
+    // Unlinking keeps the cache: with nothing written, the next read runs no
+    // getter, and a write is seen through the revision check.
     expect(outer.value).toBe(30);
-    expect([innerRuns, outerRuns]).toEqual([3, 3]);
-    expect(outer.value).toBe(30);
-    expect([innerRuns, outerRuns]).toEqual([3, 3]);
+    expect([innerRuns, outerRuns]).toEqual([2, 2]);
     expect(linkedFromSources(source)).toBe(false);
     source.value = 3;
     expect(outer.value).toBe(40);
-    expect([innerRuns, outerRuns]).toEqual([4, 4]);
+    expect([innerRuns, outerRuns]).toEqual([3, 3]);
   });
 
   it("links a dependency that lost its own subscribers without a write in between", () => {
     const source = signal(1);
     let innerRuns = 0;
+    // The child effect makes `inner` detach dirty when it loses its
+    // subscriber; a clean computed with no child effect keeps its cache.
     const inner = computed(() => {
       innerRuns += 1;
+      effect(() => {});
       return source.value + 1;
     });
     const outer = computed(() => inner.value * 10);
@@ -181,7 +182,11 @@ describe("a computed with no subscriber", () => {
 
   it("links such a dependency through a computed between it and the subscriber", () => {
     const source = signal(1);
-    const leaf = computed(() => source.value + 1);
+    // The child effect makes `leaf` detach dirty (see above).
+    const leaf = computed(() => {
+      effect(() => {});
+      return source.value + 1;
+    });
     const middle = computed(() => leaf.value * 10);
     const top = computed(() => `total ${middle.value}`);
     const stopLeaf = effect(() => {
@@ -242,6 +247,82 @@ describe("a computed with no subscriber", () => {
     source.value = 3;
     expect(seen).toEqual([4, 6]);
     stop();
+  });
+
+  it("runs a getter that creates effects again once its last subscriber leaves", () => {
+    const source = signal(1);
+    let runs = 0;
+    let live = 0;
+    const owner = computed(() => {
+      runs += 1;
+      effect(() => {
+        live += 1;
+        return () => {
+          live -= 1;
+        };
+      });
+      return source.value;
+    });
+    const stop = effect(() => {
+      void owner.value;
+    });
+    expect([runs, live]).toEqual([1, 1]);
+    stop();
+    // Its child effect went with the subscription, so the cache is dropped.
+    expect(live).toBe(0);
+    expect(owner.value).toBe(1);
+    expect(runs).toBe(2);
+  });
+
+  it("sees a dependency that ran again with no write after both detached", () => {
+    const source = signal(1);
+    // The child effect makes `inner` detach dirty, so a direct read runs it
+    // again and returns a new object although nothing was written.
+    const inner = computed(() => {
+      effect(() => void source.value);
+      return { x: source.value };
+    });
+    const outer = computed(() => inner.value);
+    const stop = effect(() => void outer.value);
+    stop();
+    expect(outer.value).toBe(inner.value);
+  });
+
+  it("keeps a cached value through a hide and show under Activity", () => {
+    const items = signal([1, 2, 3]);
+    let runs = 0;
+    const big = computed(() => {
+      runs += 1;
+      return items.value.filter((item) => item > 1);
+    });
+    const seen: unknown[] = [];
+    function Row() {
+      const value = useSignalValue(big);
+      useEffect(() => {
+        seen.push(value);
+      }, [value]);
+      return <p>{value.join(",")}</p>;
+    }
+    function App({ mode }: { mode: "visible" | "hidden" }) {
+      return (
+        <Activity mode={mode}>
+          <Row />
+        </Activity>
+      );
+    }
+    const view = render(<App mode="visible" />);
+    view.rerender(<App mode="hidden" />);
+    expect(linkedFromSources(items)).toBe(false);
+    view.rerender(<App mode="visible" />);
+    expect(runs).toBe(1);
+    // The effect sees the same array again: nothing re-ran the getter.
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toBe(seen[0]);
+    act(() => {
+      items.value = [1, 2, 3, 4];
+    });
+    expect(view.container.textContent).toBe("2,3,4");
+    expect(runs).toBe(2);
   });
 
   it("disposes the effects its getter creates once the read returns", () => {

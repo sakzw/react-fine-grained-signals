@@ -142,17 +142,32 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
       const node = rawNode as RuntimeNode;
       deepSignalUnwatched.get(node)?.();
       if (node.kind === "computed") {
-        // A computed's last subscriber left: it detaches dirty, as Alien (and
-        // v0.3) leave an unwatched computed, dropping every link; its next
-        // read runs the getter again. (Keeping the cache instead, by copying
-        // its links into the snapshot, cost about 50 bytes gzip in every
-        // bundle.) Child effects are disposed with their links, and each
-        // dependency left with no subscriber detaches in turn. One still
-        // running finishes detached and dirty, recording its remaining reads
-        // in the fresh snapshot. Other flags it keeps are inert on a detached
-        // computed, and its next run resets them.
-        node.snapshot = [];
-        node.flags |= Dirty;
+        // A computed's last subscriber left: it detaches, dropping every link.
+        // A clean one keeps its cached value: its links become the snapshot,
+        // at the revisions they have now, so its next read runs the getter
+        // only if one of them changed, as for a computed never subscribed.
+        // (Detaching dirty instead, as Alien does, re-ran the getter on every
+        // hide and show, and a `linkedSignal` whose `compute` builds a new
+        // object lost its write.) Revisions are current here because a write
+        // to any dependency would have marked a subscribed computed dirty or
+        // pending. One that is dirty, pending or still running detaches dirty;
+        // a running one records its remaining reads in the fresh snapshot. So
+        // does one whose getter created effects: they are disposed with their
+        // links, and only a run of the getter creates them again. Each
+        // dependency left with no subscriber detaches in turn. Other flags it
+        // keeps are inert on a detached computed, and its next run resets them.
+        const snapshot: Array<RuntimeNode | number> = [];
+        if (node.flags & (Dirty | Pending | RecursedCheck | HasChildEffect)) node.flags |= Dirty;
+        else {
+          for (let link = node.deps; link !== undefined; link = link.nextDep) {
+            snapshot.push(link.dep as RuntimeNode, (link.dep as RuntimeNode).renderRevision);
+          }
+          // Unchecked, so its next read walks the snapshot once: a computed
+          // dependency that detached dirty (one whose getter created effects)
+          // may run again with no write, and only the walk sees that.
+          (node as RuntimeComputed).checkedAt = -1;
+        }
+        node.snapshot = snapshot;
         node.depsTail = undefined;
         purgeDeps(node);
       } else if (node.kind === "effect") {

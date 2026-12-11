@@ -1,7 +1,7 @@
 /** @jsxImportSource react-fine-grained-signals/jsx */
 // @vitest-environment jsdom
 
-import { act, startTransition, use } from "react";
+import { Activity, act, startTransition, use } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { batch, effect, isSignal, linkedSignal, signal, useLinkedSignal, useSignalValue } from "../src/index.js";
@@ -135,6 +135,25 @@ describe("linkedSignal", () => {
 
     role.value = "viewer";
     expect(selected.value).toBe("viewer");
+  });
+
+  it("keeps a write when its last reader leaves and a computation building a new array is read again", () => {
+    const items = signal([1, 2, 3]);
+    let runs = 0;
+    const picked = linkedSignal(() => {
+      runs += 1;
+      return items.value.filter((item) => item > 1);
+    });
+    const stop = effect(() => {
+      void picked.value;
+    });
+    picked.value = [9];
+    stop();
+    expect(picked.value).toEqual([9]);
+    expect(runs).toBe(1);
+    // A source change while nothing reads still drops it.
+    items.value = [1, 2];
+    expect(picked.value).toEqual([2]);
   });
 
   it("rethrows a failing computation from reads but not from writes", () => {
@@ -285,6 +304,34 @@ describe("useLinkedSignal", () => {
     const view = render(<Reader dependencies={undefined} />);
     view.rerender(<Reader dependencies={[]} />);
     expect(new Set(identities).size).toBe(1);
+  });
+
+  it("keeps a draft edited under Activity through a hide and show", () => {
+    const user = signal({ name: "Ada" });
+    let draft: Signal<{ name: string }> | undefined;
+    function Editor({ value }: { value: Signal<{ name: string }> }) {
+      return <output aria-label="draft">{useSignalValue(value).name}</output>;
+    }
+    function Page({ mode }: { mode: "visible" | "hidden" }) {
+      // A new object on every run: only a re-run of the computation drops the write.
+      draft = useLinkedSignal(() => ({ ...user.value }));
+      return (
+        <Activity mode={mode}>
+          <Editor value={draft} />
+        </Activity>
+      );
+    }
+    const view = render(<Page mode="visible" />);
+    act(() => {
+      draft!.value = { name: "Grace" };
+    });
+    view.rerender(<Page mode="hidden" />);
+    view.rerender(<Page mode="visible" />);
+    expect(screen.getByLabelText("draft").textContent).toBe("Grace");
+    act(() => {
+      user.value = { name: "Lin" };
+    });
+    expect(screen.getByLabelText("draft").textContent).toBe("Lin");
   });
 
   it("reports a dependency length change", () => {

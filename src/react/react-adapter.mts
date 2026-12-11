@@ -99,8 +99,8 @@ export function createAlienDerivedReactAdapter(render: AlienDerivedRenderAdapter
       if (changed) {
         const dependencies = new Set<object>(desired.keys());
         // Subscribe before releasing: a computed this render still reads would
-        // otherwise lose its last subscriber for a moment, turn dirty, and
-        // re-run its getter although nothing it read was written.
+        // otherwise lose its last subscriber for a moment, detach, and link
+        // again (one whose getter creates effects would also run again).
         const release = this.#unsubscribe;
         this.#dependencies = dependencies;
         this.#unsubscribe =
