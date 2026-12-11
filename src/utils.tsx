@@ -119,8 +119,7 @@ export function Switch({ fallback = null, children }: SwitchProps): ReactNode {
     for (const match of collectMatches(children)) {
       const props = match.props as MatchElementProps;
       const value = readSignalInput(props.when);
-      const hasEquals = Object.prototype.hasOwnProperty.call(props, "equals");
-      if (hasEquals ? !Object.is(value, props.equals) : !value) continue;
+      if ("equals" in props ? !Object.is(value, props.equals) : !value) continue;
 
       const branch = props.children;
       return typeof branch === "function" ? (branch as (matched: unknown) => ReactNode)(value) : branch;
@@ -197,7 +196,7 @@ export function Index<T>({ each, fallback = null, children }: IndexProps<T>): Re
   return useManagedRender(() => {
     const items = readSignalInput(each);
 
-    if (items === null || items === undefined || items.length === 0) {
+    if (!items?.length) {
       return fallback;
     }
 

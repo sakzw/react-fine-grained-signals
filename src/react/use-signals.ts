@@ -4,7 +4,7 @@ import { captureForIn, captureIteration } from "./capture-iteration.js";
 import { createAlienDerivedReactAdapter } from "./react-adapter.mjs";
 
 const renderAdapter = coreRuntime.initializeRenderAdapter(createAlienDerivedRenderAdapter);
-const reactAdapter = createAlienDerivedReactAdapter(coreRuntime, renderAdapter).createReactAdapter();
+const reactAdapter = createAlienDerivedReactAdapter(renderAdapter);
 
 /** The render-scope handle consumed by the source transform runtime. */
 export interface ManagedSignalsStore {
@@ -21,17 +21,13 @@ export interface SignalCaptureStore extends ManagedSignalsStore {
 }
 
 /** Best-effort render tracking for untransformed components. */
-export function useSignalTracking(): void {
-  reactAdapter.useSignalTracking();
-}
+export const useSignalTracking: () => void = reactAdapter.useSignalTracking;
 
 /**
  * Exact lexical render scope closed with `try`/`finally`. Library-internal: the
  * control-flow components in `utils.tsx` use it, and no public entry exports it.
  */
-export function useManagedSignals(): ManagedSignalsStore {
-  return reactAdapter.useManagedSignals();
-}
+export const useManagedSignals: () => ManagedSignalsStore = reactAdapter.useManagedSignals;
 
 /** Capture synchronous signal reads without keeping an ambient render scope open. */
 export function useSignalCapture(): SignalCaptureStore {

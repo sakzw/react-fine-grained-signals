@@ -78,7 +78,6 @@ export interface RenderAdapterForCore {
 
 export interface AlienDerivedRenderAdapter {
   createRenderAttempt(): RenderAttempt;
-  createRenderOwner(attempt: RenderAttempt, scopePolicy?: "managed" | "bare"): object;
   pushRenderScope(attempt: RenderAttempt, scopePolicy?: "managed" | "bare", suspendParent?: boolean): () => void;
   withRenderScope<T>(
     attempt: RenderAttempt,
@@ -89,12 +88,9 @@ export interface AlienDerivedRenderAdapter {
   promoteRenderAttempt(attempt: RenderAttempt): boolean;
   settleRenderAttempt(attempt: RenderAttempt): boolean;
   isRenderAttemptCurrent(attempt: RenderAttempt): boolean;
-  getRenderVersion(readable: object): number;
-  hasActiveRenderOwner(): boolean;
   isSpeculative(): boolean;
   markSpeculativeDeepRead(): void;
   subscribeReadables(readables: readonly object[], notify: () => void): () => void;
-  getExecutionOwner(): unknown;
 }
 
 export interface RuntimeReadable<T = unknown> {
@@ -121,7 +117,7 @@ export interface AlienDerivedGraphRuntime {
   readonly isComputedClean: (node: RuntimeNode) => boolean;
   /** A recorded dependency is unchanged: same revision, and a computed is still clean. */
   readonly isNodeCurrent: (node: RuntimeNode, revision: number) => boolean;
-  readonly promoteComputed: (readable: object, node: RuntimeNode, entry: SpeculativeComputedEntry) => boolean;
+  readonly promoteComputed: (node: RuntimeNode, entry: SpeculativeComputedEntry) => boolean;
   /** Runs a computed's getter for a render attempt; true when it created effects. */
   readonly evaluateSpeculatively: (node: RuntimeComputed, entry: SpeculativeComputedEntry) => boolean;
   /** Owns an effect for the running subscriber or speculative getter. */
@@ -129,8 +125,6 @@ export interface AlienDerivedGraphRuntime {
   readonly hasActiveSubscriber: () => boolean;
   readonly getBatchDepth: () => number;
   readonly createDeepSignal: <T>(initialValue: T) => RuntimeWritable<T>;
-  /** Creates an internal per-key DeepSignal version source with liveness-aware writes. */
-  readonly createDeepSignalVersion: <T>(initialValue: T) => RuntimeWritable<T>;
   /** Registers an internal cleanup callback for the final graph subscriber. */
   readonly onDeepSignalUnwatched: (readable: object, callback: () => void) => void;
   readonly markDeepSignalWatched: (readable: object) => void;

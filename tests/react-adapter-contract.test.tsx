@@ -4,27 +4,19 @@
 import { act, useState } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createAlienDerivedRenderAdapter } from "../src/core/render-runtime.mjs";
-import { createReactiveRuntime } from "../src/core/reactive-runtime.js";
 import { createAlienDerivedReactAdapter } from "../src/react/react-adapter.mjs";
+import { createRenderRuntime } from "./render-runtime-helper.js";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 afterEach(() => cleanup());
-
-function createRenderRuntime() {
-  const runtime = createReactiveRuntime();
-  runtime.initializeRenderAdapter(createAlienDerivedRenderAdapter);
-  return runtime;
-}
 
 describe("React adapter contracts", () => {
   it("does not recreate a combined subscription for stable dependencies", () => {
     const runtime = createRenderRuntime();
     const source = runtime.signal(0);
     const subscribe = vi.spyOn(runtime.renderAdapter, "subscribeReadables");
-    const { createReactAdapter } = createAlienDerivedReactAdapter(runtime, runtime.renderAdapter);
-    const adapter = createReactAdapter();
+    const adapter = createAlienDerivedReactAdapter(runtime.renderAdapter);
     let rerenderParent!: () => void;
 
     function Reader() {

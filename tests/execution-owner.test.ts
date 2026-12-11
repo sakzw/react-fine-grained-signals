@@ -5,7 +5,6 @@ import {
   isRenderExecutionOwner,
   pushExecutionOwner,
   UNTRACKED_OWNER,
-  withExecutionOwner,
   withSynchronousExecutionOwner,
   type ExecutionOwner,
   type GraphExecutionOwner,
@@ -16,6 +15,15 @@ afterEach(() => {
   executionContext.owner = undefined;
   executionContext.frames.length = 0;
 });
+
+function withExecutionOwner<T>(owner: ExecutionOwner, callback: () => T): T {
+  const restore = pushExecutionOwner(owner);
+  try {
+    return callback();
+  } finally {
+    restore();
+  }
+}
 
 const graphOwner: GraphExecutionOwner = {
   kind: "graph",

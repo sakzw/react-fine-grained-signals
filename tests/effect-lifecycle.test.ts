@@ -1,14 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { createAlienDerivedRenderAdapter } from "../src/core/render-runtime.mjs";
-import { createReactiveRuntime } from "../src/core/reactive-runtime.js";
 import { computed, deepSignal, effect, signal } from "../src/index.js";
 import { subscribeLocalReadable } from "../src/core/readable-subscription.js";
-
-function createRenderRuntime() {
-  const runtime = createReactiveRuntime();
-  runtime.initializeRenderAdapter(createAlienDerivedRenderAdapter);
-  return runtime;
-}
+import { createRenderRuntime } from "./render-runtime-helper.js";
 
 // Core runtime regressions that do not involve a second copy of the package.
 // They came from the v0.2.0 release review and were part of a test file that

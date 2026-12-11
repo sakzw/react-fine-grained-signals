@@ -4,9 +4,9 @@
 import { act } from "react";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { createAlienDerivedRenderAdapter } from "../src/core/render-runtime.mjs";
-import { createReactiveRuntime } from "../src/core/reactive-runtime.js";
 import { computed, effect, signal, useSignalTracking } from "../src/index.js";
+import { createRenderRuntime } from "./render-runtime-helper.js";
+import type { RenderRuntime } from "./render-runtime-helper.js";
 
 // Regression coverage for the v0.2.0 core runtime release audit (A1-A6) and
 // its follow-up checks. Each `createReactiveRuntime()` instance owns its own
@@ -18,13 +18,7 @@ afterEach(() => {
   cleanup();
 });
 
-function createRenderRuntime() {
-  const runtime = createReactiveRuntime();
-  runtime.initializeRenderAdapter(createAlienDerivedRenderAdapter);
-  return runtime;
-}
-
-type Runtime = ReturnType<typeof createReactiveRuntime>;
+type Runtime = RenderRuntime;
 type Attempt = ReturnType<Runtime["renderAdapter"]["createRenderAttempt"]>;
 
 function renderAttempt<T>(runtime: Runtime, read: () => T, scopePolicy: "managed" | "bare" = "managed") {

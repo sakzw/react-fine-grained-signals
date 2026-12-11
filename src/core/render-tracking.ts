@@ -1,20 +1,3 @@
-import {
-  UNTRACKED_OWNER,
-  executionContext,
-  isGraphExecutionOwner,
-  withSynchronousExecutionOwner,
-} from "./execution-owner.js";
-
-/**
- * Runs a callback without adding its reads to the active React render. It
- * installs UNTRACKED_OWNER, except under an enclosing graph owner, which must
- * stay active.
- */
-export function untrackedRender<T>(callback: () => T): T {
-  if (isGraphExecutionOwner(executionContext.owner)) return callback();
-  return withSynchronousExecutionOwner(UNTRACKED_OWNER, callback);
-}
-
 /**
  * Invokes one subscription listener, keeping its failure from cancelling the
  * listeners queued behind it. Without this, a single throwing subscriber

@@ -17,7 +17,6 @@ export interface ReactiveRuntime {
     readonly runtimeToken: object;
   };
   getNodeForReadable(readable: RuntimeReadonlySignal<unknown>): RuntimeNode | undefined;
-  readonly renderAdapter: AlienDerivedRenderAdapter;
   initializeRenderAdapter(
     factory: (graph: AlienDerivedGraphRuntime) => AlienDerivedRenderAdapter,
   ): AlienDerivedRenderAdapter;
@@ -33,7 +32,6 @@ export interface ReactiveRuntime {
   hasActiveSubscriber(): boolean;
   getBatchDepth(): number;
   createDeepSignal<T>(initialValue: T): RuntimeSignal<T>;
-  createDeepSignalVersion<T>(initialValue: T): RuntimeSignal<T>;
   onDeepSignalUnwatched(readable: RuntimeReadonlySignal<unknown>, callback: () => void): void;
   markDeepSignalWatched(readable: RuntimeReadonlySignal<unknown>): void;
   hasDeepSignalSubscribers(readable: RuntimeReadonlySignal<unknown>): boolean;
@@ -54,10 +52,6 @@ export function createReactiveRuntime(): ReactiveRuntime {
   // adapter uses come along unused): listing each one cost bundle bytes.
   return {
     ...graph,
-    get renderAdapter() {
-      if (render === undefined) throw new Error("The React render adapter has not been initialized.");
-      return render;
-    },
     initializeRenderAdapter,
     isSpeculative: () => render?.isSpeculative() ?? false,
     markSpeculativeDeepRead: () => render?.markSpeculativeDeepRead(),

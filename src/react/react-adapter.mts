@@ -7,7 +7,6 @@ import { notifyListener } from "../core/render-tracking.js";
 type ScopePolicy = "managed" | "bare";
 interface ManagedScope {
   finish(): void;
-  getSnapshot(): number;
 }
 interface CaptureScope extends ManagedScope {
   capture<T>(callback: () => T): T;
@@ -26,7 +25,7 @@ interface CaptureScope extends ManagedScope {
 const suspendsBareParent = (owner: typeof executionContext.owner): boolean =>
   isRenderExecutionOwner(owner) && owner.scopePolicy === "bare";
 
-export function createAlienDerivedReactAdapter(_core: unknown, render: AlienDerivedRenderAdapter) {
+export function createAlienDerivedReactAdapter(render: AlienDerivedRenderAdapter) {
   class RenderStore {
     // One subscription covers every dependency of the latest committed render.
     #unsubscribe: (() => void) | undefined;
@@ -76,8 +75,7 @@ export function createAlienDerivedReactAdapter(_core: unknown, render: AlienDeri
       return attempt;
     }
     finish(attempt: RenderAttempt): void {
-      attempt?.restoreScope?.();
-      attempt.restoreScope = undefined;
+      attempt.restoreScope?.();
       this.#closedAttempts.add(attempt);
     }
     capture<T>(attempt: RenderAttempt, callback: () => T): T {
@@ -159,20 +157,15 @@ export function createAlienDerivedReactAdapter(_core: unknown, render: AlienDeri
   }
   function useManagedSignals(): ManagedScope {
     const { store, attempt } = useTrackingStore("managed");
-    return { finish: () => store.finish(attempt), getSnapshot: store.getSnapshot };
+    return { finish: () => store.finish(attempt) };
   }
   function useSignalCapture(): CaptureScope {
     const { store, attempt } = useTrackingStore("managed", false);
     return {
       finish: () => store.finish(attempt),
-      getSnapshot: store.getSnapshot,
       capture: <T,>(callback: () => T): T => store.capture(attempt, callback),
     };
   }
 
-  function createReactAdapter() {
-    return { useSignalTracking, useManagedSignals, useSignalCapture };
-  }
-
-  return { createReactAdapter };
+  return { useSignalTracking, useManagedSignals, useSignalCapture };
 }

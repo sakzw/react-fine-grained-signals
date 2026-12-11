@@ -4,10 +4,10 @@
 import { Activity, act, useLayoutEffect } from "react";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { createAlienDerivedRenderAdapter } from "../src/core/render-runtime.mjs";
-import { createReactiveRuntime } from "../src/core/reactive-runtime.js";
 import { computed, effect, isSignal, signal, useSignalTracking } from "../src/index.js";
 import { useManagedSignals } from "../src/react/use-signals.js";
+import { createRenderRuntime } from "./render-runtime-helper.js";
+import type { RenderRuntime } from "./render-runtime-helper.js";
 
 // Regression coverage for the final targeted v0.2.0 release-blocker validation.
 
@@ -17,13 +17,7 @@ afterEach(() => {
   cleanup();
 });
 
-type Runtime = ReturnType<typeof createReactiveRuntime>;
-
-function createRenderRuntime(): Runtime {
-  const runtime = createReactiveRuntime();
-  runtime.initializeRenderAdapter(createAlienDerivedRenderAdapter);
-  return runtime;
-}
+type Runtime = RenderRuntime;
 
 /** One render attempt that reads `read()` and then commits, as RenderStore does. */
 function renderAndCommit<T>(runtime: Runtime, read: () => T, scopePolicy: "managed" | "bare" = "managed"): T {

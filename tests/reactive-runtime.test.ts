@@ -1,14 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createAlienDerivedRenderAdapter } from "../src/core/render-runtime.mjs";
-import { createReactiveRuntime } from "../src/core/reactive-runtime.js";
+import type { createReactiveRuntime } from "../src/core/reactive-runtime.js";
 import { executionContext } from "../src/core/execution-owner.js";
 import { subscribeToReads } from "../src/core/render-tracking.js";
+import { createRenderRuntime as createHelperRuntime } from "./render-runtime-helper.js";
 
 const renderRuntimes: ReturnType<typeof createReactiveRuntime>[] = [];
 
 function createRenderRuntime() {
-  const runtime = createReactiveRuntime();
-  runtime.initializeRenderAdapter(createAlienDerivedRenderAdapter);
+  const runtime = createHelperRuntime();
   renderRuntimes.push(runtime);
   return runtime;
 }

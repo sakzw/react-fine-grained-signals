@@ -1,13 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { executionContext, pushExecutionOwner } from "../src/core/execution-owner.js";
+import { executionContext, isRenderExecutionOwner, pushExecutionOwner } from "../src/core/execution-owner.js";
 import { createAlienDerivedRenderAdapter } from "../src/core/render-runtime.mjs";
 import { createReactiveRuntime } from "../src/core/reactive-runtime.js";
+import { createRenderRuntime } from "./render-runtime-helper.js";
 
-function createRenderRuntime() {
-  const runtime = createReactiveRuntime();
-  runtime.initializeRenderAdapter(createAlienDerivedRenderAdapter);
-  return runtime;
-}
+const hasActiveRenderOwner = () => isRenderExecutionOwner(executionContext.owner);
 
 afterEach(() => {
   executionContext.owner = undefined;
@@ -27,7 +24,6 @@ describe("render adapter contracts", () => {
     const second = runtime.initializeRenderAdapter(factory);
 
     expect(first).toBe(second);
-    expect(runtime.renderAdapter).toBe(first);
     expect(factory).toHaveBeenCalledOnce();
   });
 
@@ -45,9 +41,8 @@ describe("render adapter contracts", () => {
     expect(value).toBe(4);
     expect(dependencies.has(source)).toBe(false);
     expect(dependencies.has(doubled)).toBe(true);
-    expect(runtime.renderAdapter.hasActiveRenderOwner()).toBe(false);
-    expect(runtime.renderAdapter.getRenderVersion(source)).toBe(0);
-    expect(() => runtime.renderAdapter.getRenderVersion({})).toThrow("Unknown render dependency");
+    expect(hasActiveRenderOwner()).toBe(false);
+    expect(runtime.getNodeForReadable(source)?.renderRevision).toBe(0);
   });
 
   it("tracks subscription notifications and speculative deep-read epochs", () => {
@@ -62,15 +57,20 @@ describe("render adapter contracts", () => {
 
     const attempt = runtime.renderAdapter.createRenderAttempt();
     runtime.renderAdapter.withRenderScope(attempt, () => {
-      expect(runtime.renderAdapter.hasActiveRenderOwner()).toBe(true);
+      expect(hasActiveRenderOwner()).toBe(true);
       expect(runtime.renderAdapter.isSpeculative()).toBe(false);
       runtime.markSpeculativeDeepRead();
       expect(attempt.speculativeDeepReadEpoch).toBe(1);
     });
-    expect(runtime.renderAdapter.getExecutionOwner()).toBeUndefined();
+    expect(executionContext.owner).toBeUndefined();
 
-    const owner = runtime.renderAdapter.createRenderOwner(attempt);
-    const restore = pushExecutionOwner(owner as Parameters<typeof pushExecutionOwner>[0]);
+    const restore = pushExecutionOwner({
+      kind: "render",
+      runtimeToken: runtime.runtimeToken,
+      markSpeculativeDeepRead() {
+        attempt.markSpeculativeDeepRead();
+      },
+    });
     try {
       runtime.markSpeculativeDeepRead();
       expect(attempt.speculativeDeepReadEpoch).toBe(2);
@@ -93,7 +93,7 @@ describe("render adapter contracts", () => {
     // React may yield between fibers/capture expressions. No ambient owner is
     // left active while the first attempt is suspended outside its sync scope.
     await Promise.resolve();
-    expect(runtime.renderAdapter.hasActiveRenderOwner()).toBe(false);
+    expect(hasActiveRenderOwner()).toBe(false);
 
     runtime.renderAdapter.withRenderScope(rightAttempt, () => {
       expect(right.value).toBe("right");
@@ -106,6 +106,6 @@ describe("render adapter contracts", () => {
 
     expect([...leftAttempt.dependencies.keys()]).toEqual([left]);
     expect([...rightAttempt.dependencies.keys()]).toEqual([right]);
-    expect(runtime.renderAdapter.hasActiveRenderOwner()).toBe(false);
+    expect(hasActiveRenderOwner()).toBe(false);
   });
 });

@@ -32,11 +32,11 @@ export function multipleCopiesError(): Error {
 }
 
 export function isGraphExecutionOwner(owner: ExecutionContextOwner | undefined): owner is GraphExecutionOwner {
-  return typeof owner === "object" && owner !== null && owner.kind === "graph";
+  return (owner as ExecutionOwner | undefined)?.kind === "graph";
 }
 
 export function isRenderExecutionOwner(owner: ExecutionContextOwner | undefined): owner is RenderExecutionOwner {
-  return typeof owner === "object" && owner !== null && owner.kind === "render";
+  return (owner as ExecutionOwner | undefined)?.kind === "render";
 }
 
 interface ExecutionContext {
@@ -63,15 +63,6 @@ if (existing === undefined) {
   Object.defineProperty(globalObject, CONTEXT_KEY, { value: executionContext });
 }
 
-export function withExecutionOwner<T>(owner: ExecutionOwner, callback: () => T): T {
-  const restore = pushExecutionOwner(owner);
-  try {
-    return callback();
-  } finally {
-    restore();
-  }
-}
-
 /** Temporarily changes lexical ownership inside one synchronous call. */
 export function withSynchronousExecutionOwner<T>(owner: ExecutionContextOwner, callback: () => T): T {
   const previous = executionContext.owner;
@@ -87,10 +78,8 @@ export function pushExecutionOwner(owner: ExecutionOwner): () => void {
   const frame = { owner, active: true };
   executionContext.frames.push(frame);
   executionContext.owner = owner;
-  let active = true;
   return () => {
-    if (!active) return;
-    active = false;
+    if (!frame.active) return;
     frame.active = false;
     while (executionContext.frames.at(-1)?.active === false) executionContext.frames.pop();
     executionContext.owner = executionContext.frames.at(-1)?.owner;

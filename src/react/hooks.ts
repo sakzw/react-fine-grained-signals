@@ -17,7 +17,7 @@ import type {
   WritableComputedOptions,
 } from "../core/index.js";
 import { isDeepSignalRoot, type NotDeepSignal, type PlainRoot } from "../core/deep-signal.js";
-import { subscribeToReads, untrackedRender } from "../core/render-tracking.js";
+import { subscribeToReads } from "../core/render-tracking.js";
 import { subscribeLocalReadable } from "../core/readable-subscription.js";
 import type { DependencyList } from "react";
 export { useSignalTracking } from "./use-signals.js";
@@ -44,29 +44,34 @@ function assertHookSource(
 
 /**
  * Throws when a dependency array changes length between renders of one call
- * site. Omitting the array counts as an empty one. Call it before the
+ * site, and returns the array (an empty one when omitted). Call it before the
  * `useMemo` or `useEffect` that consumes the array: React itself only warns
  * in development about a resized array, and the memo or effect would then
- * silently misbehave.
+ * silently misbehave. The error is named after the hook, as
+ * `Use<Hook>DependencyLengthChangeError`.
  */
-function useFixedDependencyLength(hook: string, errorName: string, dependencies: DependencyList | undefined): void {
-  const length = dependencies?.length ?? 0;
+function useFixedDependencies(hook: string, dependencies: DependencyList | undefined): DependencyList {
+  const resolved = dependencies ?? EMPTY_DEPENDENCIES;
+  const length = resolved.length;
   const initialLengthRef = useRef(length);
   if (length !== initialLengthRef.current) {
     const error = new Error(
       `${hook}: dependencies length changed from ${initialLengthRef.current} to ${length}; keep the array the same length on every render.`,
     );
-    error.name = errorName;
+    error.name = hook.charAt(0).toUpperCase() + hook.slice(1) + "DependencyLengthChangeError";
     throw error;
   }
+  return resolved;
 }
 
 /** An immutable value that React can safely compare as an external-store snapshot. */
 export type SignalSnapshot = string | number | boolean | bigint | symbol | null | undefined;
 
-type SelectorResult<S extends SignalSnapshot> =
-  | { readonly kind: "value"; readonly value: S }
-  | { readonly kind: "error"; readonly error: unknown };
+/** A selector's outcome: its snapshot, or (when `e`) the error it threw. */
+interface SelectorResult {
+  readonly e: boolean;
+  readonly v: unknown;
+}
 
 function assertSignalSnapshot(value: unknown): asserts value is SignalSnapshot {
   if ((typeof value === "object" && value !== null) || typeof value === "function") {
@@ -74,38 +79,6 @@ function assertSignalSnapshot(value: unknown): asserts value is SignalSnapshot {
       "useDeepSignalValue selector must return a primitive snapshot; objects, Proxies, and functions are not supported",
     );
   }
-}
-
-/**
- * `useSyncExternalStore` subscription for the dynamic deep-selector store,
- * whose dependencies are whatever its selector reads. (`useSignalValue`
- * subscribes to one readable through `subscribeLocalReadable` instead.)
- * On `subscribe`, starts an `effect()` that reruns `onEvaluate` on relevant
- * writes and notifies React when it reports a change.
- *
- * `getSnapshot` is intentionally not this helper's concern: the store wires
- * its own, cached one.
- *
- * An exception thrown by `onEvaluate` is swallowed here and treated as a
- * change worth notifying about. That leaves the next render-time snapshot
- * read to surface the error to an Error Boundary rather than letting the
- * background effect's exception escape through the signal writer.
- */
-function createEffectBackedStoreSubscription(onEvaluate: () => boolean): (notify: () => void) => () => void {
-  return (notify: () => void): (() => void) => {
-    // A throw counts as a change; `subscribeToReads` keeps the read subscribed.
-    let changed = true;
-    return subscribeToReads(
-      detachedEffect,
-      () => {
-        changed = true;
-        changed = onEvaluate();
-      },
-      () => {
-        if (changed) notify();
-      },
-    );
-  };
 }
 
 /**
@@ -119,13 +92,13 @@ function createDeepSelectorStore<T extends object, S extends SignalSnapshot>(
   source: DeepSignal<T> | DeepCollectionSignal<T>,
   selector: (value: T) => S,
 ) {
-  const evaluate = (): SelectorResult<S> => {
+  const evaluate = (): SelectorResult => {
     try {
-      const value = untrackedRender(() => selector(source.value));
+      const value = selector(source.value);
       assertSignalSnapshot(value);
-      return { kind: "value", value };
+      return { e: false, v: value };
     } catch (error) {
-      return { kind: "error", error };
+      return { e: true, v: error };
     }
   };
 
@@ -138,29 +111,29 @@ function createDeepSelectorStore<T extends object, S extends SignalSnapshot>(
   // that call can reuse the result just evaluated.
   let fresh = true;
 
-  const hasChanged = (next: SelectorResult<S>): boolean => {
-    if (result.kind !== next.kind) return true;
-    return result.kind === "value" && next.kind === "value"
-      ? !Object.is(result.value, next.value)
-      : result.kind === "error" && next.kind === "error"
-        ? !Object.is(result.error, next.error)
-        : false;
-  };
+  const hasChanged = (next: SelectorResult): boolean => result.e !== next.e || !Object.is(result.v, next.v);
 
   let subscribers = 0;
-  const subscribeEffect = createEffectBackedStoreSubscription(() => {
-    const next = evaluate();
-    if (!hasChanged(next)) return false;
-    result = next;
-    return true;
-  });
 
   return {
     // Notify only when the primitive result or error identity changes; this
-    // is the same Object.is rule used by useSyncExternalStore snapshots.
+    // is the same Object.is rule used by useSyncExternalStore snapshots. The
+    // dependencies are whatever the selector reads, so this runs a detached
+    // effect rather than subscribing to one readable.
     subscribe(notify: () => void): () => void {
       subscribers += 1;
-      const unsubscribe = subscribeEffect(notify);
+      let changed = false;
+      const unsubscribe = subscribeToReads(
+        detachedEffect,
+        () => {
+          const next = evaluate();
+          changed = hasChanged(next);
+          if (changed) result = next;
+        },
+        () => {
+          if (changed) notify();
+        },
+      );
       return () => {
         subscribers -= 1;
         unsubscribe();
@@ -177,8 +150,8 @@ function createDeepSelectorStore<T extends object, S extends SignalSnapshot>(
         const next = evaluateUntracked();
         if (hasChanged(next)) result = next;
       }
-      if (result.kind === "error") throw result.error;
-      return result.value;
+      if (result.e) throw result.v;
+      return result.v as S;
     },
   };
 }
@@ -252,11 +225,8 @@ export function useDeepSignalValue<T extends object, S extends SignalSnapshot>(
   assertHookSource("useDeepSignalValue", "a deep signal", source, isDeepSignalRoot);
   // A resized array would otherwise recreate the store (losing selector and
   // error history) on every later render, with only React's dev warning.
-  useFixedDependencyLength("useDeepSignalValue", "UseDeepSignalValueDependencyLengthChangeError", dependencies);
-  const store = useMemo(
-    () => createDeepSelectorStore(source, selector),
-    [source, ...(dependencies ?? EMPTY_DEPENDENCIES)],
-  );
+  const resolved = useFixedDependencies("useDeepSignalValue", dependencies);
+  const store = useMemo(() => createDeepSelectorStore(source, selector), [source, ...resolved]);
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 }
 
@@ -277,8 +247,7 @@ export function useDeepSignalValue<T extends object, S extends SignalSnapshot>(
  * computed for the invalid call.
  */
 export function useComputed<T>(getValue: () => T, dependencies?: DependencyList): ReadonlySignal<T> {
-  useFixedDependencyLength("useComputed", "UseComputedDependencyLengthChangeError", dependencies);
-  return useMemo(() => computed(getValue), dependencies ?? EMPTY_DEPENDENCIES);
+  return useMemo(() => computed(getValue), useFixedDependencies("useComputed", dependencies));
 }
 
 /**
@@ -288,8 +257,7 @@ export function useComputed<T>(getValue: () => T, dependencies?: DependencyList)
  * capture.
  */
 export function useWritableComputed<T>(options: WritableComputedOptions<T>, dependencies?: DependencyList): Signal<T> {
-  useFixedDependencyLength("useWritableComputed", "UseWritableComputedDependencyLengthChangeError", dependencies);
-  return useMemo(() => computed(options), dependencies ?? EMPTY_DEPENDENCIES);
+  return useMemo(() => computed(options), useFixedDependencies("useWritableComputed", dependencies));
 }
 
 /**
@@ -300,8 +268,7 @@ export function useWritableComputed<T>(options: WritableComputedOptions<T>, depe
  * value is dropped then as well.
  */
 export function useLinkedSignal<T>(compute: () => T, dependencies?: DependencyList): Signal<T> {
-  useFixedDependencyLength("useLinkedSignal", "UseLinkedSignalDependencyLengthChangeError", dependencies);
-  return useMemo(() => linkedSignal(compute), dependencies ?? EMPTY_DEPENDENCIES);
+  return useMemo(() => linkedSignal(compute), useFixedDependencies("useLinkedSignal", dependencies));
 }
 
 /**
@@ -319,8 +286,7 @@ export function useLinkedSignal<T>(compute: () => T, dependencies?: DependencyLi
  * those dependencies change.
  */
 export function useSignalEffect(callback: () => void | (() => void), dependencies?: DependencyList): void {
-  useFixedDependencyLength("useSignalEffect", "UseSignalEffectDependencyLengthChangeError", dependencies);
-  useReactEffect(() => detachedEffect(callback), dependencies ?? EMPTY_DEPENDENCIES);
+  useReactEffect(() => detachedEffect(callback), useFixedDependencies("useSignalEffect", dependencies));
 }
 
 /**
@@ -345,10 +311,9 @@ export function useSignalValue<T>(source: ReadonlySignal<T> & NotDeepSignal): T 
   // A leaf subscription owns this read. An unmanaged useSignalTracking() scope may
   // still be open for an ancestor or earlier sibling until React commits, so
   // do not also register the source with that component's render attempt.
-  // `untrackedRender()` clears only render dependency collection.
-  // `untracked()` also suppresses dependency collection in RFSG's runtime,
-  // whose runtime-local `activeSub` is owned by `createReactiveRuntime()`.
-  // A snapshot read during an RFSG effect or computed evaluation must use
+  // `untracked()` suppresses both render dependency collection and collection
+  // in RFSG's runtime, whose runtime-local `activeSub` is owned by
+  // `createReactiveRuntime()`. A snapshot read during an RFSG effect or computed evaluation must use
   // `untracked()` so it cannot graft this source onto that subscriber.
   const getSnapshot = useCallback(() => untracked(() => source.value), [source]);
 

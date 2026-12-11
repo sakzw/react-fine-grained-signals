@@ -8,8 +8,6 @@ import type { Link, ReactiveFlags, ReactiveNode } from "alien-signals/system";
 import {
   UNTRACKED_OWNER,
   executionContext,
-  isGraphExecutionOwner,
-  isRenderExecutionOwner,
   multipleCopiesError,
   withSynchronousExecutionOwner,
 } from "./execution-owner.js";
@@ -34,7 +32,6 @@ const None = 0 as ReactiveFlags;
 const Mutable = 1 as ReactiveFlags;
 const Watching = 2 as ReactiveFlags;
 const RecursedCheck = 4 as ReactiveFlags;
-const Recursed = 8 as ReactiveFlags;
 const Dirty = 16 as ReactiveFlags;
 const Pending = 32 as ReactiveFlags;
 // Alien 3.2.1's high-level `HasChildEffect`: set on an effect or computed that
@@ -96,7 +93,7 @@ function reportFailure(error: unknown): void {
 
 export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
   const runtimeToken = {};
-  let renderAdapter: RenderAdapterForCore | undefined;
+  let renderAdapter: RenderAdapterForCore;
   let activeRenderAttempt: RenderAttempt | undefined;
 
   let activeSub: RuntimeNode | undefined;
@@ -214,19 +211,13 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
     return source.currentValue;
   }
 
-  // Another copy's graph or render owner is reading. Copies of this package do
-  // not interoperate, so a getter that finds one throws instead of reading.
-  function isForeignOwner(owner: ExecutionContextOwner | undefined): owner is ExecutionOwner {
-    return (isGraphExecutionOwner(owner) || isRenderExecutionOwner(owner)) && owner.runtimeToken !== runtimeToken;
-  }
-
   const graphOwner: GraphExecutionOwner = { kind: "graph", runtimeToken };
   // User callbacks (computed getters, effect bodies) are called as `() => T`:
   // no arguments and no `this`, as in v0.1.1.
   function withGraphOwner<T>(callback: () => T): T {
     const owner = executionContext.owner;
     const previousAttempt = activeRenderAttempt;
-    const alreadyOwned = isGraphExecutionOwner(owner) && owner.runtimeToken === runtimeToken;
+    const alreadyOwned = owner === graphOwner;
     if (previousAttempt === undefined && alreadyOwned) return callback();
     activeRenderAttempt = undefined;
     if (!alreadyOwned) executionContext.owner = graphOwner;
@@ -245,10 +236,7 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
   function pushRenderAttempt(attempt: RenderAttempt | undefined): () => void {
     const previous = activeRenderAttempt;
     activeRenderAttempt = attempt;
-    let active = true;
     return () => {
-      if (!active) return;
-      active = false;
       if (activeRenderAttempt === attempt) activeRenderAttempt = previous;
     };
   }
@@ -280,7 +268,7 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
     return node.renderRevision === revision && (node.kind !== "computed" || isComputedClean(node));
   }
 
-  function promoteComputed(readable: object, node: RuntimeNode, entry: SpeculativeComputedEntry): boolean {
+  function promoteComputed(node: RuntimeNode, entry: SpeculativeComputedEntry): boolean {
     // Already initialized, by a real read or another attempt's promotion: both
     // advance `renderRevision`, so `settleRenderAttempt` compares this attempt's
     // value with the node's rather than trusting the revision it recorded.
@@ -291,8 +279,7 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
     const computed = node as RuntimeComputed;
     const snapshot: Array<RuntimeNode | number> = [];
     for (const [dependency, revision] of entry.dependencies) {
-      const dependencyNode = readableNodes.get(dependency);
-      if (dependencyNode === undefined) throw new TypeError("Unknown candidate readable");
+      const dependencyNode = readableNodes.get(dependency)!;
       // Keep a dependency only in the state the speculative read observed, the
       // same test as cache reuse (`isEntryCurrent`).
       if (!isNodeCurrent(dependencyNode, revision)) return false;
@@ -443,34 +430,31 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
     let changed = !computed.initialized;
     const hadError = computed.hasError;
     const previousValue = computed.value;
+    cycle += 1;
     try {
-      cycle += 1;
-      try {
-        computed.value = withGraphOwner(computed.getter);
-        computed.error = undefined;
-        computed.hasError = false;
-      } catch (error) {
-        computed.value = undefined;
-        computed.error = error;
-        computed.hasError = true;
-      }
-      computed.initialized = true;
-      changed = changed || hadError || computed.hasError || !Object.is(previousValue, computed.value);
-      if (changed) bumpRevision(computed);
-      return changed;
-    } finally {
-      activeSub = previous;
-      computed.flags &= ~RecursedCheck;
-      // Detached, or detached while it ran (see `unwatched`).
-      if (computed.snapshot) {
-        // Its only links are effects the getter created: with no subscriber
-        // to own them they are disposed now, as an unwatched computed's are.
-        // (A `HasChildEffect` left set only makes the next run's
-        // `disposeChildEffects` find nothing.)
-        computed.depsTail = undefined;
-      }
-      purgeDeps(computed);
+      computed.value = withGraphOwner(computed.getter);
+      computed.error = undefined;
+      computed.hasError = false;
+    } catch (error) {
+      computed.value = undefined;
+      computed.error = error;
+      computed.hasError = true;
     }
+    computed.initialized = true;
+    changed = changed || hadError || computed.hasError || !Object.is(previousValue, computed.value);
+    if (changed) bumpRevision(computed);
+    activeSub = previous;
+    computed.flags &= ~RecursedCheck;
+    // Detached, or detached while it ran (see `unwatched`).
+    if (computed.snapshot) {
+      // Its only links are effects the getter created: with no subscriber
+      // to own them they are disposed now, as an unwatched computed's are.
+      // (A `HasChildEffect` left set only makes the next run's
+      // `disposeChildEffects` find nothing.)
+      computed.depsTail = undefined;
+    }
+    purgeDeps(computed);
+    return changed;
   }
 
   // Alien 3.2.1's child-effect disposal: an effect created while `sub` ran is
@@ -538,50 +522,29 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
       runDepth -= 1;
       activeSub = previous;
       effect.flags &= ~RecursedCheck;
-      settleDeps(effect);
+      // Drop the dependencies this run stopped reading. An effect that disposed
+      // itself mid-run has to drop every link instead -- both the previous
+      // run's (its disposer only saw this run's prefix, since a run starts from
+      // an empty `depsTail`) and any its reads after the disposer re-created --
+      // rather than keep a dead closure subscribed for the lifetime of those
+      // sources. With no tail, `purgeDeps` drops every link from the head.
+      if (effect.flags === None) effect.depsTail = undefined;
+      purgeDeps(effect);
     }
-  }
-
-  // After a run: drop the dependencies this run stopped reading. An effect that
-  // disposed itself mid-run has to drop every link instead -- both the previous
-  // run's (its disposer only saw this run's prefix, since a run starts from an
-  // empty `depsTail`) and any its reads after the disposer re-created -- rather
-  // than keep a dead closure subscribed for the lifetime of those sources.
-  function settleDeps(effect: RuntimeNode): void {
-    // With no tail, `purgeDeps` drops every link from the head.
-    if (effect.flags === None) effect.depsTail = undefined;
-    purgeDeps(effect);
   }
 
   function flush() {
-    try {
-      while (flushIndex < queuedLength) {
-        const effect = queue[flushIndex]!;
-        queue[flushIndex++] = undefined;
-        try {
-          runEffect(effect as RuntimeEffect);
-        } catch (error) {
-          reportFailure(error);
-        }
+    while (flushIndex < queuedLength) {
+      const effect = queue[flushIndex]!;
+      queue[flushIndex++] = undefined;
+      try {
+        runEffect(effect as RuntimeEffect);
+      } catch (error) {
+        reportFailure(error);
       }
-    } finally {
-      while (flushIndex < queuedLength) {
-        const effect = queue[flushIndex]!;
-        queue[flushIndex++] = undefined;
-        effect!.flags |= Watching | Recursed;
-      }
-      flushIndex = 0;
-      queuedLength = 0;
     }
-  }
-
-  function disposeDeps(sub: RuntimeNode): void {
-    let depLink = sub.depsTail;
-    while (depLink !== undefined) {
-      const previous = depLink.prevDep;
-      unlinkNode(depLink, sub);
-      depLink = previous;
-    }
+    flushIndex = 0;
+    queuedLength = 0;
   }
 
   function purgeDeps(sub: RuntimeNode): void {
@@ -598,7 +561,12 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
 
   function disposeEffect(effect: RuntimeEffect): void {
     effect.flags = None;
-    disposeDeps(effect);
+    let depLink = effect.depsTail;
+    while (depLink !== undefined) {
+      const previous = depLink.prevDep;
+      unlinkNode(depLink, effect);
+      depLink = previous;
+    }
     // An owned child also leaves its parent's dependency list, so the parent
     // stops holding a link to a disposed effect.
     const ownerLink = effect.subs;
@@ -745,21 +713,20 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
     currentOwner: ExecutionContextOwner,
     computed: boolean,
   ): unknown {
+    if (currentOwner === UNTRACKED_OWNER) {
+      return computed ? readComputed(node as RuntimeComputed, false) : readSourceUntracked(node);
+    }
+    // Another copy's owner is reading. Copies of this package do not
+    // interoperate, so a getter that finds one throws instead of reading.
+    if ((currentOwner as ExecutionOwner).runtimeToken !== runtimeToken) throw multipleCopiesError();
+    // This copy's own owners reach here only as render owners (a graph owner is
+    // handled by the getters), and only a render adapter creates those.
     const attempt = activeRenderAttempt;
-    if (
-      attempt !== undefined &&
-      isRenderExecutionOwner(currentOwner) &&
-      currentOwner.runtimeToken === runtimeToken &&
-      renderAdapter !== undefined
-    ) {
+    if (attempt !== undefined) {
       return computed
         ? renderAdapter.readComputed(readable as never, node as RuntimeComputed, attempt)
         : renderAdapter.readSource(readable as never, node as RuntimeSource, attempt);
     }
-    if (currentOwner === UNTRACKED_OWNER) {
-      return computed ? readComputed(node as RuntimeComputed, false) : readSourceUntracked(node);
-    }
-    if (isForeignOwner(currentOwner)) throw multipleCopiesError();
     return computed ? readComputed(node as RuntimeComputed) : readSource(node);
   }
 
@@ -890,7 +857,6 @@ export function createAlienDerivedRuntime(): AlienDerivedGraphRuntime {
     batchUntracked,
     untracked,
     createDeepSignal,
-    createDeepSignalVersion: createDeepSignal,
     onDeepSignalUnwatched,
     markDeepSignalWatched,
     hasDeepSignalSubscribers,

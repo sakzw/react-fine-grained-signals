@@ -93,8 +93,6 @@ export function computed<T>(source: (() => T) | WritableComputedOptions<T>): Rea
   return coreRuntime.computed(source.get, source.set) as unknown as Signal<T>;
 }
 
-const NO_SOURCE: unique symbol = Symbol();
-
 /**
  * Creates a writable signal whose value is computed from `compute` until it is
  * written. A written value is kept until the computed value changes (by
@@ -107,12 +105,12 @@ export function linkedSignal<T>(compute: () => T): Signal<T> {
   // the epoch it was made in, so a source that changes and comes back to an
   // earlier value does not bring back a write the change discarded. These
   // are plain variables: a getter must not write signals.
-  let seen: T | typeof NO_SOURCE = NO_SOURCE;
+  let seen: T | undefined;
   let epoch = 0;
   const linked = computed({
     get: () => {
       const next = source.value;
-      if (seen === NO_SOURCE || !Object.is(next, seen)) {
+      if (!epoch || !Object.is(next, seen)) {
         seen = next;
         epoch++;
       }

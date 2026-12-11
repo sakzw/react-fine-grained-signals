@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runInNewContext } from "node:vm";
 import { batch, deepCollectionSignal, effect, signal, untracked } from "../src/index.js";
 import { coreRuntime } from "../src/core/core-runtime.js";
+import { createAlienDerivedRenderAdapter } from "../src/core/render-runtime.mjs";
 import { inspectCollectionMetadata } from "../src/core/deep-signal.js";
 
 describe("deepCollectionSignal reactive collections", () => {
@@ -525,7 +526,7 @@ describe("deepCollectionSignal reactive collections", () => {
 
   it("keeps a pending render attempt valid across an unrelated write and releases its key in a later task", async () => {
     const map = deepCollectionSignal(new Map<string, number>());
-    const render = coreRuntime.renderAdapter;
+    const render = coreRuntime.initializeRenderAdapter(createAlienDerivedRenderAdapter);
     const attempt = render.createRenderAttempt();
     render.withRenderScope(attempt, () => {
       map.value.get("pending");

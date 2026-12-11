@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { batch, deepCollectionSignal, deepSignal, effect, isSignal, signal } from "../src/index.js";
 import { inspectDeepSignalMetadata } from "../src/core/deep-signal.js";
 import { coreRuntime } from "../src/core/core-runtime.js";
+import { createAlienDerivedRenderAdapter } from "../src/core/render-runtime.mjs";
 
 /** Reads the internal per-key metadata a deep proxy is retaining. */
 function metadataOf(value: object) {
@@ -991,7 +992,7 @@ describe("deepSignal", () => {
 
   it("invalidates an uncommitted render before reclaiming missing-property metadata", async () => {
     const state = deepSignal<Record<string, number>>({});
-    const render = coreRuntime.renderAdapter;
+    const render = coreRuntime.initializeRenderAdapter(createAlienDerivedRenderAdapter);
     const attempt = render.createRenderAttempt();
     render.withRenderScope(attempt, () => {
       void state.value.pending;

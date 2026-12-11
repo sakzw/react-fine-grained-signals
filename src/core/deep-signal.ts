@@ -129,7 +129,7 @@ export function getProductionDeepSignals(): NonNullable<typeof productionDeepSig
       return coreRuntime.createDeepSignal(initial);
     },
     createVersionSignal<T>(initial: T) {
-      return coreRuntime.createDeepSignalVersion(initial);
+      return coreRuntime.createDeepSignal(initial);
     },
     onUnwatched(source, callback) {
       coreRuntime.onDeepSignalUnwatched(source, callback);

@@ -6,7 +6,6 @@ import type {
   AlienDerivedGraphRuntime,
   RenderAttempt,
   RuntimeComputed,
-  RuntimeNode,
   RuntimeReadable,
   RuntimeSource,
   SpeculativeComputedEntry,
@@ -26,21 +25,10 @@ function createRenderAttempt(): RenderAttempt {
   };
 }
 
-function hasActiveRenderOwner(): boolean {
-  return isRenderExecutionOwner(executionContext.owner);
-}
-
-function getExecutionOwner() {
-  return executionContext.owner;
-}
-
 export function createAlienDerivedRenderAdapter(core: AlienDerivedGraphRuntime) {
   let activeSpeculativeComputed: SpeculativeComputedEntry | undefined;
-  const readablesByNode = new WeakMap<RuntimeNode, object>();
 
   function addDependency(attempt: RenderAttempt, dependency: object, revision: number): void {
-    const node = core.getNodeForReadable(dependency);
-    if (node !== undefined) readablesByNode.set(node, dependency);
     if (activeSpeculativeComputed !== undefined) {
       activeSpeculativeComputed.dependencies.set(dependency, revision);
     } else {
@@ -105,27 +93,12 @@ export function createAlienDerivedRenderAdapter(core: AlienDerivedGraphRuntime) 
   // See `isNodeCurrent`; `promoteComputed` applies the same test.
   function isEntryCurrent(entry: SpeculativeComputedEntry): boolean {
     for (const [dependency, revision] of entry.dependencies) {
-      const node = core.getNodeForReadable(dependency);
-      if (node === undefined || !core.isNodeCurrent(node, revision)) return false;
+      if (!core.isNodeCurrent(core.getNodeForReadable(dependency)!, revision)) return false;
     }
     return true;
   }
 
   core.configureRenderAdapter({ readSource, readComputed });
-
-  function createRenderOwner(
-    attempt: RenderAttempt,
-    scopePolicy: "managed" | "bare" = "managed",
-  ): RenderExecutionOwner {
-    return {
-      kind: "render" as const,
-      scopePolicy,
-      runtimeToken: core.runtimeToken,
-      markSpeculativeDeepRead() {
-        attempt.markSpeculativeDeepRead();
-      },
-    };
-  }
 
   // `suspendParent` is set by a caller that has proved the open parent is the
   // calling component's own bare window: the new scope then sits on top of it and
@@ -145,7 +118,14 @@ export function createAlienDerivedRenderAdapter(core: AlienDerivedGraphRuntime) 
       parent.closeScope?.();
     }
     const restoreAttempt = core.pushRenderAttempt(attempt);
-    const owner = createRenderOwner(attempt, scopePolicy);
+    const owner: RenderExecutionOwner = {
+      kind: "render",
+      scopePolicy,
+      runtimeToken: core.runtimeToken,
+      markSpeculativeDeepRead() {
+        attempt.markSpeculativeDeepRead();
+      },
+    };
     const restoreOwner = pushExecutionOwner(owner);
     let active = true;
     const restoreScope = () => {
@@ -174,9 +154,7 @@ export function createAlienDerivedRenderAdapter(core: AlienDerivedGraphRuntime) 
 
   function promoteRenderAttempt(attempt: RenderAttempt): boolean {
     for (const [node, entry] of attempt.computedCache) {
-      if (!entry.canPromote) continue;
-      const readable = readablesByNode.get(node);
-      if (readable === undefined || !core.promoteComputed(readable, node, entry)) return false;
+      if (entry.canPromote && !core.promoteComputed(node, entry)) return false;
     }
     return true;
   }
@@ -184,12 +162,11 @@ export function createAlienDerivedRenderAdapter(core: AlienDerivedGraphRuntime) 
   function settleRenderAttempt(attempt: RenderAttempt): boolean {
     let stable = true;
     for (const [dependency, revision] of attempt.dependencies) {
-      const currentRevision = getRenderVersion(dependency);
+      const node = core.getNodeForReadable(dependency)!;
+      const currentRevision = node.renderRevision;
       if (currentRevision === revision) continue;
-      const node = core.getNodeForReadable(dependency);
-      const entry = node === undefined ? undefined : attempt.computedCache.get(node);
+      const entry = attempt.computedCache.get(node);
       if (
-        node === undefined ||
         entry === undefined ||
         node.initialized !== true ||
         entry.hasError !== node.hasError ||
@@ -214,20 +191,15 @@ export function createAlienDerivedRenderAdapter(core: AlienDerivedGraphRuntime) 
    */
   function isRenderAttemptCurrent(attempt: RenderAttempt): boolean {
     for (const [dependency, revision] of attempt.dependencies) {
-      if (getRenderVersion(dependency) !== revision) return false;
-      const node = core.getNodeForReadable(dependency);
-      if (node?.kind !== "computed") continue;
+      const node = core.getNodeForReadable(dependency)!;
+      if (node.renderRevision !== revision) return false;
+      if (node.kind !== "computed") continue;
       const entry = attempt.computedCache.get(node);
       if (entry === undefined ? !core.isComputedClean(node) : !isEntryCurrent(entry)) return false;
     }
     return true;
   }
 
-  function getRenderVersion(readable: object): number {
-    const node = core.getNodeForReadable(readable);
-    if (node === undefined) throw new TypeError("Unknown render dependency");
-    return node.renderRevision;
-  }
   // Only this copy's render owner can be speculative: another copy's owner
   // throws on the first read, and graph and untracked owners never are.
   function isSpeculative() {
@@ -259,17 +231,13 @@ export function createAlienDerivedRenderAdapter(core: AlienDerivedGraphRuntime) 
 
   return {
     createRenderAttempt,
-    createRenderOwner,
     pushRenderScope,
     withRenderScope,
     promoteRenderAttempt,
     settleRenderAttempt,
     isRenderAttemptCurrent,
-    getRenderVersion,
-    hasActiveRenderOwner,
     isSpeculative,
     markSpeculativeDeepRead,
     subscribeReadables,
-    getExecutionOwner,
   };
 }
