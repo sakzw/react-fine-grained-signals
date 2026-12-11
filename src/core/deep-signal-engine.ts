@@ -110,7 +110,6 @@ export type CollectionContext = readonly [
   toRaw: (value: unknown) => object | undefined,
   proxyToRaw: WeakMap<object, object>,
   lookupIdentity: (value: object, support: CollectionSupport | undefined) => unknown,
-  collectionKindOf: (value: unknown) => CollectionKind | undefined,
   runSweep: <M extends SweepState>(metadata: M, plan: SweepPlan<M>, settled?: boolean) => void,
   scheduleSweep: <M extends SweepState>(metadata: M, plan: SweepPlan<M>, yieldToTask: boolean) => void,
   isPlainObjectOrArray: (value: unknown) => value is object,
@@ -167,10 +166,9 @@ function emptyArrayOfLength(length: number): unknown[] {
   return result;
 }
 
+/** A canonical integer string; the caller bounds it to a valid index range. */
 function isArrayIndex(key: PropertyKey): key is string {
-  if (typeof key !== "string" || key === "") return false;
-  const index = Number(key);
-  return Number.isInteger(index) && index >= 0 && index < 0xffff_ffff && String(index) === key;
+  return typeof key === "string" && Number.isInteger(+key) && String(+key) === key;
 }
 
 const notify = (versions: Map<PropertyKey, VersionSignal>, key: PropertyKey): void => {
@@ -199,7 +197,12 @@ const COLLECTION_CONSTRUCTORS = [Map, Set, WeakMap, WeakSet] as unknown as reado
   new (): object;
 }[];
 
-/** `collectionKindOf` for a value already known not to be plain data. */
+/**
+ * The brand of a standard collection, including one from another realm, for a
+ * value already known not to be plain data. A collection whose prototype was
+ * replaced by one that reaches this realm's `Object.prototype` is not detected;
+ * the guides tell users not to store such a collection.
+ */
 function nonPlainCollectionKind(value: object): CollectionKind | undefined {
   // Runs on every read of a collection through a proxy, so the four checks
   // stay static: a loop over the constructors measured slower.
@@ -356,27 +359,6 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     if (Array.isArray(value)) return true;
     const prototype = Object.getPrototypeOf(value);
     return prototype === Object.prototype || prototype === null;
-  }
-
-  /**
-   * The brand of a standard collection, including one from another realm. The
-   * one collection test of both modes: plain `deepSignal` inspects a
-   * collection's entries as an opaque value, and the collection mode decides
-   * which collections it proxies.
-   *
-   * It does not detect a collection whose prototype was replaced so that it no
-   * longer reaches a collection prototype. Telling those apart costs four
-   * throwing internal-slot probes per value, so they are skipped where the
-   * value is far more likely something else:
-   * - prototype `null` or `Object.prototype`: counts as a plain object, as an
-   *   empty `Object.create(null)` dictionary is;
-   * - any other chain that reaches this realm's `Object.prototype`: counts as
-   *   an opaque value, as a Date or a class instance is, and its entries are
-   *   not inspected.
-   * The guides tell users not to store such a collection.
-   */
-  function collectionKindOf(value: unknown): CollectionKind | undefined {
-    return isObjectLike(value) && !isPlainObjectOrArray(value) ? nonPlainCollectionKind(value) : undefined;
   }
 
   /**
@@ -543,7 +525,6 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       const sourceIsMap = support !== undefined && currentSource instanceof Map;
       const sourceIsSet = support !== undefined && currentSource instanceof Set;
       if (sourceIsMap || sourceIsSet) {
-        if (typeof currentTarget !== "object" || currentTarget === null) return false;
         const targetCollection = currentTarget as object;
         if (sourceIsMap ? !(targetCollection instanceof Map) : !(targetCollection instanceof Set)) return false;
         const knownTarget = sources.get(currentSource);
@@ -578,9 +559,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
         if (currentSource !== currentTarget) return false;
         continue;
       }
-      if (typeof currentTarget !== "object" || currentTarget === null || !isPlainObjectOrArray(currentTarget)) {
-        return false;
-      }
+      if (!isPlainObjectOrArray(currentTarget)) return false;
 
       const knownTarget = sources.get(currentSource);
       if (knownTarget !== undefined) {
@@ -695,7 +674,6 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
           if (Array.isArray(source) && key === "length") continue;
           const descriptor = Reflect.getOwnPropertyDescriptor(source, key);
           if (descriptor === undefined) continue;
-          if (!("value" in descriptor)) throw deepError(support, ACCESSOR_PROPERTIES);
           descriptor.value = resolve(descriptor.value);
           Reflect.defineProperty(target, key, descriptor);
         }
@@ -749,13 +727,8 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
   // The graph and caches are factory-local, so runtimes keep independent
   // proxies and version sources while sharing this single Proxy implementation.
 
-  const unwrap = <T>(value: T, support: CollectionSupport | undefined): T => {
-    return prepareDeepValue(value, support);
-  };
-
   const getVersion = (
     metadata: PropertyMetadata,
-    target: object,
     versions: Map<PropertyKey, VersionSignal>,
     key: PropertyKey,
   ): VersionSignal => {
@@ -790,7 +763,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       if (!Array.isArray(target)) trackIterationOf(metadata);
       return;
     }
-    const version = getVersion(metadata, target, versions, key);
+    const version = getVersion(metadata, versions, key);
     // Records that something reactive depends on this key right now, which is
     // what keeps `sweepPrunedKeys` from dropping it out from under a subscriber.
     adapter.markWatched(version);
@@ -1018,47 +991,44 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
         track(metadata, target, metadata.properties, key);
         const result = Reflect.get(target, key, receiver);
 
-        if (Array.isArray(target) && ARRAY_MUTATORS.has(key) && typeof result === "function") {
-          const cachedMethod = metadata.arrayMethods.get(key);
-          if (cachedMethod?.method === result) return cachedMethod.wrapper;
+        if (typeof result === "function" && Array.isArray(target)) {
+          const mutator = ARRAY_MUTATORS.has(key);
+          if (mutator || ARRAY_SEARCHES.has(key)) {
+            const cachedMethod = metadata.arrayMethods.get(key);
+            if (cachedMethod?.method === result) return cachedMethod.wrapper;
 
-          const method = result as (...args: unknown[]) => unknown;
-          // A mutator's own reads (`length`, the indices it shifts) are an
-          // implementation detail of the write, not something the caller
-          // depends on: tracked, `push` inside an effect would subscribe that
-          // effect to `length` and re-run it on every later push. Vue 3.6's
-          // array instrumentations pause tracking the same way. The writes
-          // still go through the proxy (`this`), so they notify as usual.
-          const wrapper = function (this: unknown, ...args: unknown[]) {
-            try {
-              return batchUntracked(() => Reflect.apply(method, this, args));
-            } finally {
-              sweepPrunedKeys(metadata);
-            }
-          };
-          metadata.arrayMethods.set(key, { method, wrapper });
-          return wrapper;
-        }
-
-        if (Array.isArray(target) && ARRAY_SEARCHES.has(key) && typeof result === "function") {
-          const cachedMethod = metadata.arrayMethods.get(key);
-          if (cachedMethod?.method === result) return cachedMethod.wrapper;
-
-          const method = result as (...args: unknown[]) => unknown;
-          // Elements read through the proxy as proxies, so an identity search
-          // for the raw object that was stored misses (and `splice(indexOf(a),
-          // 1)` then removes the last element). The proxied search runs first,
-          // keeping its reads tracked and native results unchanged; only an
-          // object it missed is searched again, as raw, in the raw array --
-          // elements are stored raw. Vue 3.6's `searchProxy` does the same.
-          const wrapper = function (this: unknown, ...args: unknown[]) {
-            const found = Reflect.apply(method, this, args);
-            if ((found !== -1 && found !== false) || !isObjectLike(args[0])) return found;
-            args[0] = lookupIdentity(args[0], support);
-            return Reflect.apply(method, toRaw(this) ?? this, args);
-          };
-          metadata.arrayMethods.set(key, { method, wrapper });
-          return wrapper;
+            const method = result as (...args: unknown[]) => unknown;
+            // A mutator's own reads (`length`, the indices it shifts) are an
+            // implementation detail of the write, not something the caller
+            // depends on: tracked, `push` inside an effect would subscribe that
+            // effect to `length` and re-run it on every later push. Vue 3.6's
+            // array instrumentations pause tracking the same way. The writes
+            // still go through the proxy (`this`), so they notify as usual.
+            //
+            // A search sees elements read through the proxy as proxies, so an
+            // identity search for the raw object that was stored misses (and
+            // `splice(indexOf(a), 1)` then removes the last element). The
+            // proxied search runs first, keeping its reads tracked and native
+            // results unchanged; only an object it missed is searched again, as
+            // raw, in the raw array -- elements are stored raw. Vue 3.6's
+            // `searchProxy` does the same.
+            const wrapper = mutator
+              ? function (this: unknown, ...args: unknown[]) {
+                  try {
+                    return batchUntracked(() => Reflect.apply(method, this, args));
+                  } finally {
+                    sweepPrunedKeys(metadata);
+                  }
+                }
+              : function (this: unknown, ...args: unknown[]) {
+                  const found = Reflect.apply(method, this, args);
+                  if ((found !== -1 && found !== false) || !isObjectLike(args[0])) return found;
+                  args[0] = lookupIdentity(args[0], support);
+                  return Reflect.apply(method, toRaw(this) ?? this, args);
+                };
+            metadata.arrayMethods.set(key, { method, wrapper });
+            return wrapper;
+          }
         }
 
         // Checked before `wrap()` substitutes anything: collection values are
@@ -1099,7 +1069,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
         const existed = Reflect.has(target, key);
         const owned = Object.prototype.hasOwnProperty.call(target, key);
         const oldLength = Array.isArray(target) ? target.length : undefined;
-        const rawNextValue = unwrap(nextValue, metadata.support);
+        const rawNextValue = prepareDeepValue(nextValue, metadata.support);
         const succeeded = Reflect.set(target, key, rawNextValue, target);
         if (!succeeded) return false;
 
@@ -1230,7 +1200,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     }
 
     set value(nextValue: T) {
-      const rawValue = unwrap(nextValue, this.#support);
+      const rawValue = prepareDeepValue(nextValue, this.#support);
       assertRootValue(rawValue, this.#support);
       this.#source.value = rawValue as T;
     }
@@ -1247,7 +1217,6 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     toRaw,
     proxyToRaw,
     lookupIdentity,
-    collectionKindOf,
     runSweep,
     scheduleSweep,
     isPlainObjectOrArray,

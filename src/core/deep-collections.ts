@@ -119,6 +119,21 @@ const wrapIterator = (
     readonly [Symbol.toStringTag]: string;
   };
 
+/** `isStandardCollection` for a value already known not to be plain data. */
+function isStandardCollectionPrototype(
+  value: object,
+): value is Map<unknown, unknown> | Set<unknown> | WeakMap<object, unknown> | WeakSet<object> {
+  // `wrap()` runs this for every opaque value read through a proxy (Dates,
+  // class instances), so it is one prototype comparison.
+  const prototype = Object.getPrototypeOf(value);
+  return (
+    prototype === Map.prototype ||
+    prototype === Set.prototype ||
+    prototype === WeakMap.prototype ||
+    prototype === WeakSet.prototype
+  );
+}
+
 /** Builds the collection support for one engine; called once, on first use. */
 export function createCollectionSupport(ctx: CollectionContext): CollectionSupport {
   setUpReactiveCollectionIterator();
@@ -129,7 +144,6 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
     toRaw,
     proxyToRaw,
     lookupIdentity,
-    getNativeCollectionKind,
     runSweep,
     scheduleSweep,
     isPlainObjectOrArray,
@@ -146,27 +160,6 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
   ): value is Map<unknown, unknown> | Set<unknown> | WeakMap<object, unknown> | WeakSet<object> {
     if (!isObjectLike(value) || isPlainObjectOrArray(value)) return false;
     return isStandardCollectionPrototype(value);
-  }
-
-  /** `isStandardCollection` for a value already known not to be plain data. */
-  function isStandardCollectionPrototype(
-    value: object,
-  ): value is Map<unknown, unknown> | Set<unknown> | WeakMap<object, unknown> | WeakSet<object> {
-    // `wrap()` runs this for every opaque value read through a proxy (Dates,
-    // class instances). Match the prototype first so those reads skip the
-    // throwing internal-slot probes in `getNativeCollectionKind`.
-    const prototype = Object.getPrototypeOf(value);
-    const expectedKind =
-      prototype === Map.prototype
-        ? "Map"
-        : prototype === Set.prototype
-          ? "Set"
-          : prototype === WeakMap.prototype
-            ? "WeakMap"
-            : prototype === WeakSet.prototype
-              ? "WeakSet"
-              : undefined;
-    return expectedKind !== undefined && getNativeCollectionKind(value) === expectedKind;
   }
 
   /** Where a Map/Set keeps the versions of object keys of `kind`, held weakly. */
@@ -294,7 +287,7 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
     return unwrap(value);
   };
 
-  function reactiveCollectionProxy(raw: object, kind: "Map" | "Set" | "WeakMap" | "WeakSet"): object {
+  function reactiveCollectionProxy(raw: object): object {
     const found = reactiveCollections.get(raw);
     if (found !== undefined) return found.proxy;
     const metadata: CollectionMetadata = {
@@ -309,12 +302,21 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
       methods: new Map(),
       proxy: undefined as unknown as object,
     };
+    // The intrinsic prototype (only collections whose prototype is one of the
+    // four get here), so every wrapper below is shared across the four kinds:
+    // `native.has.call(target, key)` is the right method for each.
+    const prototype: object = Object.getPrototypeOf(raw);
+    const native = prototype as Record<NativeMethod, Function>;
+    const kind =
+      prototype === Map.prototype
+        ? "Map"
+        : prototype === Set.prototype
+          ? "Set"
+          : prototype === WeakMap.prototype
+            ? "WeakMap"
+            : "WeakSet";
     const weak = kind === "WeakMap" || kind === "WeakSet";
     const keyed = kind === "Map" || kind === "WeakMap";
-    // The intrinsic prototype (`proxyFor` only hands out collections whose
-    // prototype is one of the four), so every wrapper below is shared across
-    // the four kinds: `native.has.call(target, key)` is the right method for each.
-    const native = Object.getPrototypeOf(raw) as Record<NativeMethod, Function>;
     // The category a key's presence is tracked under: `has` of a Map, `has` of a Set.
     const presence = keyed ? "existence" : "members";
     // A weak collection only holds weak keys; any other key is left to the
@@ -594,10 +596,6 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
             map.set(canonicalKey, Reflect.apply(callback, undefined, [canonicalKey]));
             return map.get(canonicalKey);
           });
-        if (keyed && key === "emplace")
-          return memoMethod(key, () => () => {
-            throw collectionError("reactive collections do not support emplace; use getOrInsert or has/get/set");
-          });
         return Reflect.get(target, key, target);
       },
       set() {
@@ -622,17 +620,11 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
     return proxy;
   }
 
-  function proxyFor(raw: object): object {
-    const kind =
-      raw instanceof Map ? "Map" : raw instanceof Set ? "Set" : raw instanceof WeakMap ? "WeakMap" : "WeakSet";
-    return reactiveCollectionProxy(raw, kind);
-  }
-
   support = [
     isStandardCollection,
     isStandardCollectionPrototype,
     assertReactiveCollection,
-    proxyFor,
+    reactiveCollectionProxy,
     reactiveCollections,
   ];
   return support;
