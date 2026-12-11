@@ -59,11 +59,10 @@ type NativeMethod = "get" | "has" | "set" | "add" | "delete" | "clear" | "keys" 
 
 interface CollectionMetadata extends SweepState {
   values: Map<unknown, VersionSignal>;
-  existence: Map<unknown, VersionSignal>;
-  members: Map<unknown, VersionSignal>;
+  /** Whether a key is present: `has` of a Map, or of a Set (a collection is one or the other). */
+  presence: Map<unknown, VersionSignal>;
   objectValues: WeakMap<object, VersionSignal>;
-  objectExistence: WeakMap<object, VersionSignal>;
-  objectMembers: WeakMap<object, VersionSignal>;
+  objectPresence: WeakMap<object, VersionSignal>;
   size?: VersionSignal;
   keysIteration?: VersionSignal;
   entriesIteration?: VersionSignal;
@@ -167,17 +166,12 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
   /** Where a Map/Set keeps the versions of object keys of `kind`, held weakly. */
   const objectKeyedVersions = (
     metadata: CollectionMetadata,
-    kind: "values" | "existence" | "members",
-  ): WeakMap<object, VersionSignal> =>
-    kind === "values"
-      ? metadata.objectValues
-      : kind === "existence"
-        ? metadata.objectExistence
-        : metadata.objectMembers;
+    kind: "values" | "presence",
+  ): WeakMap<object, VersionSignal> => (kind === "values" ? metadata.objectValues : metadata.objectPresence);
 
   const collectionVersion = (
     metadata: CollectionMetadata,
-    kind: "values" | "existence" | "members",
+    kind: "values" | "presence",
     key: unknown,
   ): VersionSignal => {
     const weakKey = isWeakCollectionKey(key);
@@ -191,13 +185,13 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
         metadata.onUnwatched ??= () => {
           if (metadata.prunable.size) scheduleCollectionSweep(metadata, true);
         };
-        adapter.onUnwatched?.(version, metadata.onUnwatched);
+        adapter.onUnwatched(version, metadata.onUnwatched);
       }
     }
     // Primitive keys cannot be weakly keyed. Record exactly which categories
-    // have a version so mutation cleanup need not probe three maps per key.
+    // have a version so mutation cleanup need not probe both maps per key.
     if (!weakKey) {
-      const bit = kind === "values" ? 1 : kind === "existence" ? 2 : 4;
+      const bit = kind === "values" ? 1 : 2;
       const candidates = metadata.prunable.get(key) ?? 0;
       if ((candidates & bit) === 0) {
         metadata.prunable.set(key, candidates | bit);
@@ -231,11 +225,7 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
     return version;
   };
 
-  const notifyCollectionKey = (
-    metadata: CollectionMetadata,
-    kind: "values" | "existence" | "members",
-    key: unknown,
-  ): void => {
+  const notifyCollectionKey = (metadata: CollectionMetadata, kind: "values" | "presence", key: unknown): void => {
     const weakKey = isWeakCollectionKey(key);
     const weakVersions = objectKeyedVersions(metadata, kind);
     const version = weakKey ? weakVersions.get(key as object) : metadata[kind].get(key);
@@ -259,13 +249,9 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
         metadata.values.delete(key);
         remaining &= ~1;
       }
-      if ((candidates & 2) !== 0 && release(metadata.existence.get(key))) {
-        metadata.existence.delete(key);
+      if ((candidates & 2) !== 0 && release(metadata.presence.get(key))) {
+        metadata.presence.delete(key);
         remaining &= ~2;
-      }
-      if ((candidates & 4) !== 0 && release(metadata.members.get(key))) {
-        metadata.members.delete(key);
-        remaining &= ~4;
       }
       if (remaining === 0) metadata.prunable.delete(key);
       else if (remaining !== candidates) metadata.prunable.set(key, remaining);
@@ -294,11 +280,9 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
     if (found !== undefined) return found.proxy;
     const metadata: CollectionMetadata = {
       values: new Map(),
-      existence: new Map(),
-      members: new Map(),
+      presence: new Map(),
       objectValues: new WeakMap(),
-      objectExistence: new WeakMap(),
-      objectMembers: new WeakMap(),
+      objectPresence: new WeakMap(),
       prunable: new Map(),
       prunableRevision: 0,
       methods: new Map(),
@@ -319,18 +303,16 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
             : "WeakSet";
     const weak = kind === "WeakMap" || kind === "WeakSet";
     const keyed = kind === "Map" || kind === "WeakMap";
-    // The category a key's presence is tracked under: `has` of a Map, `has` of a Set.
-    const presence = keyed ? "existence" : "members";
     // A weak collection only holds weak keys; any other key is left to the
     // native method, which rejects it (or answers `false`).
     const usable = (value: unknown): boolean => !weak || isWeakCollectionKey(value);
-    const trackKey = (category: "values" | "existence" | "members", value: unknown): void => {
+    const trackKey = (category: "values" | "presence", value: unknown): void => {
       if (shouldTrackDeepRead()) trackCollectionVersion(collectionVersion(metadata, category, value));
     };
     /** A key was added or removed: its presence changed, and for a Map its value. */
     const notifyEntry = (value: unknown): void => {
       if (keyed) notifyCollectionKey(metadata, "values", value);
-      notifyCollectionKey(metadata, presence, value);
+      notifyCollectionKey(metadata, "presence", value);
     };
     // Writes validate a new key's whole graph, but a key that already identifies
     // an entry was validated when it was stored, so re-setting it stays O(1).
@@ -432,7 +414,7 @@ export function createCollectionSupport(ctx: CollectionContext): CollectionSuppo
         if (key === "has")
           return memoMethod(key, () => (input: unknown) => {
             const normalized = lookupKey(input);
-            if (usable(normalized)) trackKey(presence, normalized);
+            if (usable(normalized)) trackKey("presence", normalized);
             return native.has.call(target, normalized);
           });
         if (key === (keyed ? "set" : "add"))

@@ -29,6 +29,7 @@ function makeHarness() {
       versions.push(source);
       return source;
     },
+    onUnwatched() {},
     markWatched(source) {
       active.add(source);
     },
@@ -38,9 +39,13 @@ function makeHarness() {
     },
     batch: (callback) => callback(),
     untracked: (callback) => callback(),
+    batchUntracked: (callback) => callback(),
     isSignal: () => false,
     hasActiveSubscriber: () => true,
     getBatchDepth: () => 0,
+    registerDeepSignal() {},
+    isSpeculative: () => false,
+    markSpeculativeDeepRead() {},
   };
   const factory = createDeepSignalFactory(adapter);
   const deepCollectionSignal = <T extends object>(initial: T) =>

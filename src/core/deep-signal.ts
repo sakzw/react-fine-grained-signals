@@ -185,12 +185,16 @@ export function inspectCollectionMetadata(
   value: object,
 ): { values: unknown[]; existence: unknown[]; members: unknown[] } | undefined {
   const { proxyToRaw, getCollectionMetadata } = getProductionDeepSignals();
-  const metadata = getCollectionMetadata()?.get(proxyToRaw.get(value) ?? value);
+  const raw = proxyToRaw.get(value) ?? value;
+  const metadata = getCollectionMetadata()?.get(raw);
   if (metadata === undefined) return undefined;
+  // A Map's presence versions are reported as `existence`, a Set's as `members`.
+  const presence = [...metadata.presence.keys()];
+  const isSet = raw instanceof Set;
   return {
     values: [...metadata.values.keys()],
-    existence: [...metadata.existence.keys()],
-    members: [...metadata.members.keys()],
+    existence: isSet ? [] : presence,
+    members: isSet ? presence : [],
   };
 }
 

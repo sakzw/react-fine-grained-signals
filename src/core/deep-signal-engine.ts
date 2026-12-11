@@ -17,7 +17,7 @@ export interface DeepSignalRuntimeAdapter {
   /** Creates an internal property/existence/iteration version source. */
   createVersionSignal<T>(initial: T): DeepSignalSource<T>;
   /** Called after the last linked graph subscriber detaches from a version source. */
-  onUnwatched?(source: DeepSignalSource<unknown>, callback: () => void): void;
+  onUnwatched(source: DeepSignalSource<unknown>, callback: () => void): void;
   markWatched(source: DeepSignalSource<unknown>): void;
   hasSubscribers(source: DeepSignalSource<unknown>): boolean;
   /** Graph links only, ignoring the watched flag; defaults to `hasSubscribers`. */
@@ -25,24 +25,18 @@ export interface DeepSignalRuntimeAdapter {
   batch<T>(callback: () => T): T;
   /** Runs a callback without collecting dependencies, as the public `untracked`. */
   untracked<T>(callback: () => T): T;
-  /** `batch(() => untracked(callback))` in one frame; defaults to exactly that. */
-  batchUntracked?<T>(callback: () => T): T;
+  /** `batch(() => untracked(callback))` in one frame. */
+  batchUntracked<T>(callback: () => T): T;
   isSignal(value: unknown): boolean;
   hasActiveSubscriber(): boolean;
   getBatchDepth(): number;
-  registerDeepSignal?(value: DeepSignalLike<object>): void;
-  /** Optional execution-owner hooks for alternate internal runtime adapters. */
-  isSpeculative?(): boolean;
-  markSpeculativeDeepRead?(): void;
+  registerDeepSignal(value: DeepSignalLike<object>): void;
+  /** Whether the running read is speculative: no per-key metadata is created for it. */
+  isSpeculative(): boolean;
+  markSpeculativeDeepRead(): void;
 }
 
-/**
- * What `deepCollectionSignal` adds to the engine: reactive proxies for Map,
- * Set, WeakMap and WeakSet. `undefined` everywhere means the plain mode of
- * `deepSignal`, where those collections are opaque values. The object itself
- * is the mode: a plain object or array carries the one it was first wrapped
- * with, and reaching it through the other mode throws.
- */
+/** The brand of a standard collection. */
 export type CollectionKind = "Map" | "Set" | "WeakMap" | "WeakSet";
 
 /** The per-key version maps of a deep proxy, which the test-only inspectors list. */
@@ -54,8 +48,7 @@ export interface DeepMetadataKeys {
 /** The primitive-key version maps of a reactive collection, which the test-only inspector lists. */
 export interface CollectionMetadataKeys {
   values: Map<unknown, unknown>;
-  existence: Map<unknown, unknown>;
-  members: Map<unknown, unknown>;
+  presence: Map<unknown, unknown>;
 }
 
 /**
@@ -176,13 +169,6 @@ const notifyIteration = (metadata: PropertyMetadata): void => {
   if (metadata.iteration !== undefined) metadata.iteration.value += 1;
 };
 
-/** The four standard collections, each constructor named like its `CollectionKind`. */
-const COLLECTION_CONSTRUCTORS = [Map, Set, WeakMap, WeakSet] as unknown as readonly {
-  readonly name: CollectionKind;
-  readonly prototype: { readonly has: Function };
-  new (): object;
-}[];
-
 /**
  * The brand of a standard collection, including one from another realm, for a
  * value already known not to be plain data. A collection whose prototype was
@@ -205,7 +191,12 @@ function nonPlainCollectionKind(value: object): CollectionKind | undefined {
     if (prototype === Object.prototype) return undefined;
   }
   const probe = {};
-  for (const collection of COLLECTION_CONSTRUCTORS) {
+  // The four constructors, each named like its `CollectionKind`.
+  const constructors = [Map, Set, WeakMap, WeakSet] as unknown as readonly {
+    readonly name: CollectionKind;
+    readonly prototype: { readonly has: Function };
+  }[];
+  for (const collection of constructors) {
     try {
       collection.prototype.has.call(value, probe);
       return collection.name;
@@ -254,10 +245,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
   const rawToMetadata = new WeakMap<object, PropertyMetadata>();
   const scheduledSweeps = new WeakSet<SweepState>();
   let collectionSupport: CollectionSupport | undefined;
-  const isSpeculative = adapter.isSpeculative ?? (() => false);
-  const batchUntracked: <T>(callback: () => T) => T =
-    adapter.batchUntracked ?? ((callback) => adapter.batch(() => adapter.untracked(callback)));
-  const markSpeculativeDeepRead = adapter.markSpeculativeDeepRead ?? (() => {});
+  const { batchUntracked, isSpeculative, markSpeculativeDeepRead } = adapter;
 
   function shouldTrackDeepRead(): boolean {
     if (isSpeculative()) {
@@ -353,8 +341,6 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
    */
   function adoptDeepGraph(value: unknown, support: CollectionSupport | undefined): void {
     if (!isObjectLike(value)) return;
-    // An opaque value is stored exactly as given and never inspected, so a
-    // proxy inside one stays there.
     const seen = new WeakSet<object>();
     const pending: object[] = [value];
     // `[holder, key, raw]` triples for plain slots, and the Maps and Sets that hold a proxy.
@@ -388,8 +374,9 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       const plain = isPlainObjectOrArray(raw);
       if (!plain) {
         // Class instances, Date, functions and (in `deepSignal`) every
-        // collection are stored as given. Only a collection's reactive mode
-        // needs its entries validated.
+        // collection are stored as given, and never inspected, so a proxy inside
+        // one stays there. Only a collection's reactive mode needs its entries
+        // validated.
         const kind = support === undefined ? undefined : nonPlainCollectionKind(raw);
         if (support !== undefined && kind !== undefined) {
           if (!support[SUPPORT_IS_STANDARD](raw)) {
@@ -489,7 +476,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       metadata.onUnwatched ??= () => {
         if (metadata.prunable?.size) schedulePropertySweep(metadata);
       };
-      adapter.onUnwatched?.(version, metadata.onUnwatched);
+      adapter.onUnwatched(version, metadata.onUnwatched);
     }
     return version;
   };
@@ -641,12 +628,9 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       // Each version is dropped on its own, as the collection sweep does: a
       // settled release retires a version, so one kept only because its sibling
       // is still linked would be retired again on every later sweep.
-      if (metadata.properties.has(key) && release(metadata.properties.get(key))) {
-        metadata.properties.delete(key);
-      }
-      if (metadata.existence.has(key) && release(metadata.existence.get(key))) {
-        metadata.existence.delete(key);
-      }
+      // `release` answers `true` for a missing version, which is then not deleted.
+      if (release(metadata.properties.get(key))) metadata.properties.delete(key);
+      if (release(metadata.existence.get(key))) metadata.existence.delete(key);
       if (!metadata.properties.has(key) && !metadata.existence.has(key)) metadata.prunable!.delete(key);
     },
     finish(metadata) {
@@ -966,7 +950,7 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     wrap(rawInitialValue, support);
     const root = adapter.createSignal(rawInitialValue as T);
     const result = new DeepSignalImpl(root, support);
-    adapter.registerDeepSignal?.(result);
+    adapter.registerDeepSignal(result);
     return result;
   }
   // `rawToMetadata`, `proxyToRaw` and `getCollectionMetadata` are handles for
