@@ -18,10 +18,13 @@
     "gzip": 14080
   },
   "jsx-runtime": {
-    "gzip": 11712
+    "gzip": 11136
+  },
+  "jsx-dev-runtime": {
+    "gzip": 11776
   },
   "full-jsx-child": {
-    "gzip": 11584
+    "gzip": 11008
   },
   "lite-jsx-child": {
     "gzip": 5760

@@ -176,7 +176,7 @@ function TextField<TMeta>({ value, label }: TextFieldProps<TMeta>) {
 
 このcapabilityはTypeScript専用のopaque markerであり、JavaScript propertyとしては存在しません。runtimeはpackageのprivate signal brandとvalueの書き込み可能性を検証します。`Signal<T>`と注釈した値はそのままJSX bindingに使え、getter-only computed（`ReadonlySignal<T>`）は引き続き拒否されます。
 
-明示bindingがDOM stateを所有します。`bindValue`と`value`/`defaultValue`(radioとcheckbox groupのoptionはstring `value`を指定します)、`bindChecked`と`checked`/`defaultChecked`は併用できません。明示的に`undefined`を渡したpropは指定なしとして扱うため、`bindValue={enabled ? field : undefined}`はbindingなしのfieldになります。runtimeで拒否し、静的に分かる競合はRFGS JSX型でも拒否します。React標準のcontrolled selectは引き続き`value={selected.value}`と`onChange`で利用できます。`bindValue`ではnative change listenerがReactの`onChange`より前にsignalを更新するため、正規化処理がなければhandler内のsignal代入は不要です。
+明示bindingがDOM stateを所有します。`bindValue`と`value`/`defaultValue`(radioとcheckbox groupのoptionはstring `value`を指定します)、`bindChecked`と`checked`/`defaultChecked`は併用できません。明示的に`undefined`を渡したpropは指定なしとして扱うため、`bindValue={enabled ? field : undefined}`はbindingなしのfieldになります。開発用runtimeで拒否し、静的に分かる競合はRFGS JSX型でも拒否します。React標準のcontrolled selectは引き続き`value={selected.value}`と`onChange`で利用できます。`bindValue`ではnative change listenerがReactの`onChange`より前にsignalを更新するため、正規化処理がなければhandler内のsignal代入は不要です。
 
 bindingは結び付けた各DOM propの所有者にもなります。wrapperが`cloneElement`、Slot、`asChild` patternで同じhost要素へpropsを注入すると、`value`、`checked`、その他のbinding対象attributeがbindingと競合するか、binding側の値で上書きされることがあります。bindingは最終host要素へ置き、競合する値を注入しないでください。無関係なpropsとevent handlerは明示的に合成してください。
 
@@ -189,6 +189,8 @@ text controlとselectでは同じ値の書き込みを省略します。focused 
 SSRではsignalの初期値を対応するdefault valueとして出力します。serverとclientの初期値を一致させてください。hydration時に既存host nodeへbindingをattachしますが、hydration前に行われた編集はsignalの初期値で上書きされる場合があります。
 
 これらのpropsはRFGS JSX runtime（`jsxImportSource: "react-fine-grained-signals/jsx"`）でのみ認識され、DOMへ渡す前に取り除かれます。`value`または`checked`へsignalを渡すとmigration errorになります。direct bindingには`bindValue`/`bindChecked`を使い、React controlled semanticsには`signal.value`を渡してください。
+
+これらの誤用チェック(`bindValue`/`bindChecked`とReactのpropsの競合、未対応のタグやinput typeへのbinding、書き込み不可のbinding source、`name`のないradio、bindできないpropへのSignalの指定)は、開発ビルドの`jsxDEV` runtime(`jsx/jsx-dev-runtime`)でのみ実行され、productionには含まれません。productionではこうした要素も診断なしで作成されます。開発時にJSXを`jsx`へ変換するツールチェーンでは診断が出ません。signalの現在値に対するチェック(select、radio、checkbox groupでの値の形の誤り、optionの`value`の欠落、同じnative groupのradioが別々のsignalにbindされている場合)は、すべてのビルドで実行されます。
 
 
 ## 制約

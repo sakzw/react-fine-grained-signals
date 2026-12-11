@@ -176,11 +176,14 @@ describe("Signal children, props, and refs", () => {
   });
 
   it("rejects two-way bindings and unsupported signal props on non-HTML hosts", () => {
-    expect(() => jsx("circle", { bindValue: signal("x") })).toThrow(
+    // The development entry runs the static misuse checks; the production `jsx` does not.
+    const development = (type: Parameters<typeof jsxDEV>[0], props: Record<string, unknown>) =>
+      jsxDEV(type, props, undefined, false, undefined, undefined);
+    expect(() => development("circle", { bindValue: signal("x") })).toThrow(
       /text-like, number, or range input\/textarea\/select only/,
     );
-    expect(() => jsx("circle", { bindChecked: signal(true) })).toThrow(/checkbox only/);
-    expect(() => jsx("circle", { r: signal(1) })).toThrow(/does not support Signal-valued r props on <circle>/);
+    expect(() => development("circle", { bindChecked: signal(true) })).toThrow(/checkbox only/);
+    expect(() => development("circle", { r: signal(1) })).toThrow(/does not support Signal-valued r props on <circle>/);
   });
 
   it("does not unwrap a signal passed as a React component prop", () => {

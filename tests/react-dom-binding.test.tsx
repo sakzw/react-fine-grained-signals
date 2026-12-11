@@ -6,9 +6,15 @@ import type { ChangeEvent, InputEvent as ReactInputEvent, ReactNode } from "reac
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { jsx } from "../src/jsx/jsx-runtime.js";
+import { jsxDEV } from "../src/jsx/jsx-dev-runtime.js";
 import { createElement as createSignalAwareElement } from "../src/jsx.js";
 import { computed, effect, signal, useSignal, useSignalTracking } from "../src/index.js";
 import { coreRuntime } from "../src/core/core-runtime.js";
+
+/** The development entry runs the static misuse checks; the production `jsx` and the classic entry do not. */
+function developmentElement(type: Parameters<typeof jsxDEV>[0], props: Record<string, unknown>) {
+  return jsxDEV(type, props, undefined, false, undefined, undefined);
+}
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -841,42 +847,39 @@ describe("Direct DOM binding", () => {
   it("rejects implicit signal-valued form props and readonly binding sources", () => {
     const writable = signal("value");
     const readonly = computed(() => writable.value);
-    expect(() => createSignalAwareElement("input", { value: writable })).toThrow(
+    expect(() => developmentElement("input", { value: writable })).toThrow(
       /Use bindValue.*value\.value for signal props/,
     );
-    expect(() => createSignalAwareElement("input", { checked: signal(true) })).toThrow(
+    expect(() => developmentElement("input", { checked: signal(true) })).toThrow(
       /Use bindChecked.*checked\.value for signal props/,
     );
-    expect(() => createSignalAwareElement("input", { bindValue: readonly })).toThrow(
-      /bindValue requires writable signal/,
-    );
-    expect(() => createSignalAwareElement("input", { type: "radio", bindChecked: signal(false) })).toThrow(/checkbox/);
+    expect(() => developmentElement("input", { bindValue: readonly })).toThrow(/bindValue requires writable signal/);
+    expect(() => developmentElement("input", { type: "radio", bindChecked: signal(false) })).toThrow(/checkbox/);
   });
 
   it("rejects binding and React prop ownership conflicts and select payload mismatches", () => {
     const text = signal("a");
     const checked = signal(true);
     const list = signal<string[]>(["a"]);
-    expect(() => createSignalAwareElement("input", { bindValue: text, value: "a" })).toThrow(
+    expect(() => developmentElement("input", { bindValue: text, value: "a" })).toThrow(/bindValue cannot be combined/);
+    expect(() => developmentElement("textarea", { bindValue: text, defaultValue: "a" })).toThrow(
       /bindValue cannot be combined/,
     );
-    expect(() => createSignalAwareElement("textarea", { bindValue: text, defaultValue: "a" })).toThrow(
+    expect(() => developmentElement("select", { bindValue: text, defaultValue: "a" })).toThrow(
       /bindValue cannot be combined/,
     );
-    expect(() => createSignalAwareElement("select", { bindValue: text, defaultValue: "a" })).toThrow(
-      /bindValue cannot be combined/,
-    );
-    expect(() => createSignalAwareElement("input", { type: "checkbox", bindChecked: checked, checked: true })).toThrow(
+    expect(() => developmentElement("input", { type: "checkbox", bindChecked: checked, checked: true })).toThrow(
       /bindChecked cannot be combined/,
     );
-    expect(() =>
-      createSignalAwareElement("input", { type: "checkbox", bindChecked: checked, defaultChecked: true }),
-    ).toThrow(/bindChecked cannot be combined/);
+    expect(() => developmentElement("input", { type: "checkbox", bindChecked: checked, defaultChecked: true })).toThrow(
+      /bindChecked cannot be combined/,
+    );
+    // A signal of the wrong shape is a data check: the production runtime reports it too.
     expect(() => createSignalAwareElement("select", { multiple: true, bindValue: text })).toThrow(
       /Invalid select bindValue/,
     );
     expect(() => createSignalAwareElement("select", { bindValue: list })).toThrow(/Invalid select bindValue/);
-    expect(() => createSignalAwareElement("input", { type: "date", bindValue: text })).toThrow(
+    expect(() => developmentElement("input", { type: "date", bindValue: text })).toThrow(
       /text-like, number, or range input\/textarea\/select only/,
     );
     // A misplaced binding is reported before its signal is read, so a failing read cannot hide it.
@@ -886,15 +889,16 @@ describe("Direct DOM binding", () => {
       },
       set: () => {},
     });
-    expect(() => createSignalAwareElement("div", { bindValue: failing })).toThrow(
+    expect(() => developmentElement("div", { bindValue: failing })).toThrow(
       /text-like, number, or range input\/textarea\/select only/,
     );
-    expect(() => createSignalAwareElement("input", { type: "radio", bindChecked: failing })).toThrow(
+    expect(() => developmentElement("input", { type: "radio", bindChecked: failing })).toThrow(
       /bindChecked: checkbox only/,
     );
-    expect(() => createSignalAwareElement("input", { type: "radio", value: "a", bindValue: text })).toThrow(
+    expect(() => developmentElement("input", { type: "radio", value: "a", bindValue: text })).toThrow(
       /requires a non-empty name/,
     );
+    // The value shape of the signal is a data check: the production runtime reports it too.
     expect(() =>
       createSignalAwareElement("input", { type: "radio", name: "choice", value: "a", bindValue: list }),
     ).toThrow(/Radio bindValue requires a string/);
@@ -902,7 +906,7 @@ describe("Direct DOM binding", () => {
       /array of strings/,
     );
     expect(() =>
-      createSignalAwareElement("input", {
+      developmentElement("input", {
         type: "radio",
         name: "choice",
         value: "a",
@@ -911,7 +915,7 @@ describe("Direct DOM binding", () => {
       }),
     ).toThrow(/cannot be combined/);
     expect(() =>
-      createSignalAwareElement("input", { type: "checkbox", value: "a", bindValue: list, bindChecked: checked }),
+      developmentElement("input", { type: "checkbox", value: "a", bindValue: list, bindChecked: checked }),
     ).toThrow(/cannot be combined/);
   });
 
@@ -3248,7 +3252,7 @@ describe("M17.4 form binding review fixes", () => {
     try {
       render(<svg>{createSignalAwareElement("circle", { bindValue: undefined, r: 1 }) as ReactNode}</svg>);
       expect(errors).not.toHaveBeenCalled();
-      expect(() => createSignalAwareElement("circle", { bindValue: signal("x") })).toThrow(
+      expect(() => developmentElement("circle", { bindValue: signal("x") })).toThrow(
         /text-like, number, or range input\/textarea\/select only/,
       );
     } finally {

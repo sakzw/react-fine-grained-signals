@@ -75,6 +75,13 @@ export default everything;`,
 export default runtime;`,
   },
   {
+    name: "jsx-dev-runtime",
+    description:
+      "the development JSX runtime, which adds the static misuse validation (no budget: it is not shipped to production)",
+    source: `import * as runtime from "DIST/jsx/jsx-dev-runtime.js";
+export default runtime;`,
+  },
+  {
     name: "full-jsx-child",
     description: "Full JSX runtime with a Signal child, representative of a consumer entry",
     source: `import { signal } from "DIST/index.js";
@@ -105,16 +112,26 @@ const DEEP_COLLECTION_MARKER = "reactive collections do not support own properti
 const WEAK_KEY_PROBE_MARKER = "weak-key-probe";
 const REACT_STORE_MARKER = "useSyncExternalStore";
 const SIGNAL_CHILD_RUNTIME_MARKER = "rfgs-signal:";
+// Form-binding checks that depend on runtime values or DOM state, so the
+// production runtime keeps them.
 const FORM_BINDING_MARKERS = [
-  "bindValue and bindChecked cannot be combined on one input.",
-  "bindChecked: checkbox only.",
   "Radio bindValue controls in the same native group must share one signal.",
   "Checkbox group bindValue requires an array of strings.",
   "Invalid select bindValue.",
 ];
 // `className` is not a marker: both runtimes share the list of directly bound prop names.
-const FULL_ATTRIBUTE_BINDING_MARKERS = [
-  "until-found",
+const FULL_ATTRIBUTE_BINDING_MARKERS = ["until-found"];
+// The static misuse checks (`src/runtime/jsx-validate.ts`). Only the development
+// entry ships them; the production runtime must not.
+const STATIC_VALIDATION_MARKERS = [
+  "bindValue and bindChecked cannot be combined on one input.",
+  "Input group bindValue cannot be combined with defaultValue, checked, or defaultChecked.",
+  "bindValue cannot be combined with value or defaultValue.",
+  "bindChecked cannot be combined with checked or defaultChecked.",
+  " requires writable signal.",
+  "bindValue: text-like, number, or range input/textarea/select only.",
+  "bindChecked: checkbox only.",
+  "Radio bindValue requires a non-empty name.",
   "The full JSX runtime does not support Signal-valued",
   "signal props.",
 ];
@@ -129,6 +146,7 @@ const absenceChecks = {
     SIGNAL_CHILD_RUNTIME_MARKER,
     ...FORM_BINDING_MARKERS,
     ...FULL_ATTRIBUTE_BINDING_MARKERS,
+    ...STATIC_VALIDATION_MARKERS,
     LITE_BINDING_DIAGNOSTIC_MARKER,
   ],
   core: [
@@ -137,11 +155,15 @@ const absenceChecks = {
     SIGNAL_CHILD_RUNTIME_MARKER,
     ...FORM_BINDING_MARKERS,
     ...FULL_ATTRIBUTE_BINDING_MARKERS,
+    ...STATIC_VALIDATION_MARKERS,
     LITE_BINDING_DIAGNOSTIC_MARKER,
   ],
   "core+hooks": [DEEP_SIGNAL_MARKER, DEEP_COLLECTION_MARKER, WEAK_KEY_PROBE_MARKER],
   deep: [DEEP_COLLECTION_MARKER, WEAK_KEY_PROBE_MARKER],
-  "lite-jsx-child": [...FORM_BINDING_MARKERS, ...FULL_ATTRIBUTE_BINDING_MARKERS],
+  // The production JSX runtime ships no static misuse validation.
+  "jsx-runtime": STATIC_VALIDATION_MARKERS,
+  "full-jsx-child": STATIC_VALIDATION_MARKERS,
+  "lite-jsx-child": [...FORM_BINDING_MARKERS, ...FULL_ATTRIBUTE_BINDING_MARKERS, ...STATIC_VALIDATION_MARKERS],
 };
 
 // Positive controls. Without these an absence check would keep passing after a
@@ -151,7 +173,10 @@ const presenceChecks = {
   "deep-collections": [DEEP_SIGNAL_MARKER, DEEP_COLLECTION_MARKER, WEAK_KEY_PROBE_MARKER],
   "index-full": [DEEP_SIGNAL_MARKER, DEEP_COLLECTION_MARKER, REACT_STORE_MARKER],
   "core+hooks": [REACT_STORE_MARKER],
+  "jsx-runtime": [...FORM_BINDING_MARKERS, ...FULL_ATTRIBUTE_BINDING_MARKERS],
   "full-jsx-child": [SIGNAL_CHILD_RUNTIME_MARKER, ...FORM_BINDING_MARKERS, ...FULL_ATTRIBUTE_BINDING_MARKERS],
+  // The validator must not silently vanish from the development entry.
+  "jsx-dev-runtime": [...FORM_BINDING_MARKERS, ...FULL_ATTRIBUTE_BINDING_MARKERS, ...STATIC_VALIDATION_MARKERS],
   "lite-jsx-child": [SIGNAL_CHILD_RUNTIME_MARKER, LITE_BINDING_DIAGNOSTIC_MARKER],
 };
 

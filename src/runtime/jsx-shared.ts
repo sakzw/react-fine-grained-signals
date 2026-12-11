@@ -40,6 +40,11 @@ export function hasDefinedProp(props: HostProps, name: string): boolean {
   return props[name] !== undefined;
 }
 
+/** The `type` of an `<input>`, as the DOM normalizes it; `undefined` for any other tag. */
+export function getInputType(tagName: string, props: HostProps): string | undefined {
+  return tagName === "input" ? String(props.type ?? "text").toLowerCase() : undefined;
+}
+
 /** Whether either binding prop is present, even as `undefined`; neither may reach the DOM. */
 export function hasBindingPropKey(props: HostProps): boolean {
   return "bindValue" in props || "bindChecked" in props;

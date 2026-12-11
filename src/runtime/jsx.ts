@@ -8,18 +8,18 @@ import { normalizeChild, SignalValue, type AddSignalChildren } from "./jsx-child
 import {
   createClassicElement,
   createJsxPropsTransform,
+  getInputType,
   hasBindingPropKey,
-  hasDefinedProp,
   isDirectSignalPropName,
   isStyleObject,
   needsChildNormalization,
-  passesSignalThrough,
   type DirectSignalPropName,
   type HostProps,
 } from "./jsx-shared.js";
 import { createElement } from "react";
 import type * as React from "react";
 import { useSignalValue } from "../react/hooks.js";
+import type { TEXT_BINDABLE_INPUT_TYPES } from "./jsx-validate.js";
 
 /**
  * The concrete strategy a direct binding is mounted with. Resolved once, in
@@ -51,15 +51,9 @@ type BindingKind =
   | typeof KIND_CHECKBOX_GROUP
   | typeof KIND_CHECKED;
 
-/** The `type` of an `<input>`, as the DOM normalizes it; `undefined` for any other tag. */
-function getInputType(tagName: string, props: HostProps): string | undefined {
-  return tagName === "input" ? String(props.type ?? "text").toLowerCase() : undefined;
-}
-
-/** The input types `bindValue` binds as text. Also the `type` union of the text form in `BoundInputProps`. */
-const TEXT_BINDABLE_INPUT_TYPES = ["text", "search", "tel", "url", "password", "email", "number", "range"] as const;
+// The input types `bindValue` binds as text live with the development checks
+// (`jsx-validate.ts`); only their type is needed here.
 type TextBindableInputType = (typeof TEXT_BINDABLE_INPUT_TYPES)[number];
-const textBindableInputTypes = new Set<string>(TEXT_BINDABLE_INPUT_TYPES);
 
 function resolveBindingKind(tagName: string, name: string, inputType: string | undefined): BindingKind {
   if (name === "bindValue") {
@@ -129,16 +123,6 @@ const UNITLESS_CSS_PROPERTIES = new Set([
 type StylePropertyBinding = { readonly entries: readonly (readonly [string, unknown])[] };
 type BindingSource = ReadonlySignal<unknown> | StylePropertyBinding;
 
-/** Throws for a Signal-valued prop that is neither bound nor passed through (see `passesSignalThrough`). */
-function assertSupportedSignalHostProp(name: string, value: unknown, tagName: string): void {
-  if (!isSignal(value) || passesSignalThrough(name, tagName)) return;
-  if (name === "value" || name === "checked") {
-    throw new TypeError(`Use ${name === "value" ? "bindValue" : "bindChecked"} or ${name}.value for signal props.`);
-  }
-  throw new TypeError(
-    `The full JSX runtime does not support Signal-valued ${name} props on <${tagName}>; use a supported Signal binding or pass ${name}.value.`,
-  );
-}
 // `snapshot` is the value React itself was handed for the prop at render (see
 // `transformHostProps`); a binding hands the node back to it on detach.
 type Binding = readonly [
@@ -153,14 +137,6 @@ export { SignalValue };
 
 function isReactiveHostProp(name: string, value: unknown): value is ReadonlySignal<unknown> {
   return isSignal(value) && isDirectSignalPropName(name);
-}
-
-function isWritableSignal(value: unknown): value is Signal<unknown> {
-  if (!isSignal(value)) return false;
-  const descriptor =
-    Object.getOwnPropertyDescriptor(value, "value") ??
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(value), "value");
-  return descriptor !== undefined && (typeof descriptor.set === "function" || descriptor.writable === true);
 }
 
 function getStylePropertyBinding(
@@ -1492,44 +1468,27 @@ function getBindingRef(bindings: readonly Binding[], userRef: SupportedRef): (no
  */
 function findHostBindings(props: HostProps, tagName: string): Binding[] {
   const bindings: Binding[] = [];
-  // A prop explicitly set to `undefined` is absent, as React treats it:
-  // `bindValue={cond ? field : undefined}` and `value={undefined}` next to a
-  // binding must not count as a binding or a conflict.
-  const has = (name: string) => hasDefinedProp(props, name);
+  // Misuse that is fixed by how the element is written (conflicting props, a
+  // binding on the wrong host, a Signal on a prop that cannot be bound) is
+  // reported by `validateHostProps` from the development entry only, so this
+  // trusts it. A prop explicitly set to `undefined` is absent, as React treats
+  // it: `bindValue={cond ? field : undefined}` must not count as a binding.
   const inputType = getInputType(tagName, props);
-  const isInputValueGroup = inputType === "radio" || inputType === "checkbox";
-  if (has("bindValue") && has("bindChecked")) {
-    throw new TypeError("bindValue and bindChecked cannot be combined on one input.");
-  }
-  if (has("bindValue") && (tagName === "input" || tagName === "textarea" || tagName === "select")) {
-    if (isInputValueGroup) {
-      if (has("defaultValue") || has("checked") || has("defaultChecked")) {
-        throw new TypeError("Input group bindValue cannot be combined with defaultValue, checked, or defaultChecked.");
-      }
-    } else if (has("value") || has("defaultValue")) {
-      throw new TypeError("bindValue cannot be combined with value or defaultValue.");
-    }
-  }
-  if (has("bindChecked") && tagName === "input" && (has("checked") || has("defaultChecked"))) {
-    throw new TypeError("bindChecked cannot be combined with checked or defaultChecked.");
-  }
   for (const [name, value] of Object.entries(props)) {
     if (name === "bindValue" || name === "bindChecked") {
       if (value === undefined) continue;
-      if (!isWritableSignal(value)) {
-        throw new TypeError(`${name} requires writable signal.`);
+      // A binding on a host that cannot hold it stays inert instead of listening
+      // to events that bubble up from its descendants.
+      if (
+        name === "bindChecked"
+          ? inputType !== "checkbox"
+          : inputType === undefined && tagName !== "textarea" && tagName !== "select"
+      ) {
+        continue;
       }
+      const source = value as Signal<unknown>;
       const kind = resolveBindingKind(tagName, name, inputType);
-      // Where the binding may go is checked before its signal is read, so a
-      // read that throws cannot hide a misplaced binding.
-      if (kind === KIND_TEXT_VALUE) {
-        if (tagName !== "textarea" && (inputType === undefined || !textBindableInputTypes.has(inputType))) {
-          throw new TypeError("bindValue: text-like, number, or range input/textarea/select only.");
-        }
-      } else if (kind === KIND_CHECKED && inputType !== "checkbox") {
-        throw new TypeError("bindChecked: checkbox only.");
-      }
-      const initial = readInitialValue(value, kind);
+      const initial = readInitialValue(source, kind);
       switch (kind) {
         case KIND_SELECT_VALUE:
           // The DOM coerces `multiple` the same way when React writes it.
@@ -1542,16 +1501,13 @@ function findHostBindings(props: HostProps, tagName: string): Binding[] {
           assertInputValueGroupValue(initial, kind);
           if (typeof props.value !== "string")
             throw new TypeError(`${label} bindValue requires a string value option.`);
-          if (kind === KIND_RADIO_VALUE && (typeof props.name !== "string" || props.name.length === 0)) {
-            throw new TypeError("Radio bindValue requires a non-empty name.");
-          }
           const optionValue = props.value;
           const selected = isInputValueGroupChecked(initial, kind, optionValue);
-          bindings.push([name, value, kind, selected, [optionValue, props.name, props.form]]);
+          bindings.push([name, source, kind, selected, [optionValue, props.name, props.form]]);
           continue;
         }
       }
-      bindings.push([name, value, kind, initial]);
+      bindings.push([name, source, kind, initial]);
       continue;
     }
     if (isReactiveHostProp(name, value)) {
@@ -1559,9 +1515,7 @@ function findHostBindings(props: HostProps, tagName: string): Binding[] {
       if (name === "disabled" && needsReactDisabled(tagName, props)) continue;
       const kind = resolveBindingKind(tagName, name, inputType);
       bindings.push([name, value, kind, readInitialValue(value, kind)]);
-      continue;
     }
-    assertSupportedSignalHostProp(name, value, tagName);
   }
   return bindings;
 }

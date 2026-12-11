@@ -17,7 +17,7 @@ import { renderToString } from "react-dom/server";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { computed, deepSignal, effect, signal, useSignalEffect, useSignalTracking } from "../src/index.js";
-import { jsx } from "../src/jsx/jsx-runtime.js";
+import { jsxDEV } from "../src/jsx/jsx-dev-runtime.js";
 import { createElement } from "../src/jsx.js";
 import { createElement as createLiteElement } from "../src/jsx/lite.js";
 
@@ -196,9 +196,11 @@ describe("classic createElement fallback (B1)", () => {
 
   it("diagnoses unsupported Signal-valued HTML props while retaining supported, custom, and SSR cases", () => {
     const href = signal("/signal-url");
-    expect(() => createElement("a", { href })).toThrow(/does not support Signal-valued href props on <a>/);
-    expect(() => jsx("a", { href })).toThrow(/does not support Signal-valued href props on <a>/);
-    expect(() => createElement("svg", { viewBox: signal("0 0 1 1") })).toThrow(
+    // The development entry runs the static misuse checks; the production entries do not.
+    const development = (type: Parameters<typeof jsxDEV>[0], props: Record<string, unknown>) =>
+      jsxDEV(type, props, undefined, false, undefined, undefined);
+    expect(() => development("a", { href })).toThrow(/does not support Signal-valued href props on <a>/);
+    expect(() => development("svg", { viewBox: signal("0 0 1 1") })).toThrow(
       /does not support Signal-valued viewBox props on <svg>/,
     );
     expect(() =>
@@ -216,7 +218,7 @@ describe("classic createElement fallback (B1)", () => {
       value,
       checked: value,
     });
-    expect(() => createElement("input", { value })).toThrow(/Use bindValue or value\.value/);
+    expect(() => development("input", { value })).toThrow(/Use bindValue or value\.value/);
 
     const html = renderToString(createElement("a", { href: "/server", title: signal("server title") }));
     expect(html).toContain('href="/server"');
