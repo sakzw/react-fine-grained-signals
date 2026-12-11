@@ -72,8 +72,8 @@ unchanged.
 - Keep the array length and order fixed. A length change, including switching
   between omitted (or `[]`) and a non-empty list, throws before a stale memoized
   computed can be reused.
-- Nothing needs releasing: a computed with no subscriber is not linked into the
-  signals it read, so one the component no longer uses (after an unmount, a
+- Nothing needs releasing: a computed with no subscriber is not registered with
+  the signals it read, so one the component no longer uses (after an unmount, a
   dependency change, or a render that never commits) is garbage collected with
   it.
 
@@ -86,6 +86,24 @@ useWritableComputed<T>(options: { get: () => T; set: (value: T) => void }, depen
 A writable computed built from `{ get, set }`, following the same dependency
 rules as `useComputed`. It can be passed to a matching `bindValue` or
 `bindChecked`.
+
+## useLinkedSignal
+
+```ts
+useLinkedSignal<T>(compute: () => T, dependencies?: DependencyList): Signal<T>
+```
+
+A `linkedSignal` with a stable identity, following the same dependency rules as
+`useComputed`. It shows `compute`'s value until it is written, and drops the
+written value when that value changes: when a signal `compute` reads changes
+the result, or when the dependency array changes. The latter creates a new
+signal in the same render, so no effect or second render is needed.
+
+```tsx
+const selected = useLinkedSignal(() => user?.role ?? 'editor', [user?.role])
+
+<input type="radio" name="role" value="admin" bindValue={selected} />
+```
 
 ## useSignalEffect
 

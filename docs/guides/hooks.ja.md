@@ -54,7 +54,7 @@ useComputed<T>(getValue: () => T, dependencies?: DependencyList): ReadonlySignal
 - Fast Refreshは編集後にこのmemoized computedを再生成することがあり、React component stateを保ったまま新しいgetterを反映します。これは開発時の挙動で、本番では通常の再レンダー間でidentityが安定します。
 - **signalではない値を捕捉する場合**は列挙します: `useComputed(() => count.value * step, [step])`。
 - 依存配列の長さと順序は固定してください。省略(または`[]`)と空でない配列との切り替えを含め、長さが変わると、`useMemo`が置き換えのcomputedを作る前に例外になります。React標準のwarningだけに任せると、古いgetterが残ることがあります。
-- 解放は要りません。購読者のいないcomputedは読んだsignalにlinkされない([`computed`](./core-primitives.ja.md#computed)を参照)ので、componentが使わなくなったもの(unmount後、依存値の変更後、commitされなかったレンダー)はcomponentと一緒にgarbage collectされます。
+- 解放は要りません。購読者のいないcomputedは読んだsignalに登録されない([`computed`](./core-primitives.ja.md#computed)を参照)ので、componentが使わなくなったもの(unmount後、依存値の変更後、commitされなかったレンダー)はcomponentと一緒にgarbage collectされます。
 
 ## useWritableComputed
 
@@ -63,6 +63,29 @@ useWritableComputed<T>(options: WritableComputedOptions<T>, dependencies?: Depen
 ```
 
 `{ get, set }`から書き込み可能なcomputed signalを作ります。`Signal<T>`を返すため、型が合う`bindValue`または`bindChecked`に渡せます。依存関係のルールは`useComputed`と同じで、依存配列の省略は`[]`と同じ、`get`と`set`が捕捉するsignal以外の値は列挙します。依存値が変わると、そのrenderで新しいgetterとsetterを持つ別のcomputedを作るため、返るsignalのidentityが変わります。以前のsignalは元のcallbackを保持します。form bindingではgetterが表示値の正本です。setterが入力を拒否または正規化した場合、Reactがユーザーイベントを処理した後にgetterの値へDOMを戻します。
+
+## useLinkedSignal
+
+```ts
+useLinkedSignal<T>(compute: () => T, dependencies?: DependencyList): Signal<T>
+```
+
+依存配列が変わらない間はidentityが変わらない[`linkedSignal`](./core-primitives.ja.md#linkedsignal)を作ります。書き込まれるまでは`compute`の値を示し、その値が変わると書き込んだ値を捨てる、書き込み可能なsignalです。依存関係のルールは`useComputed`と同じで、`compute`が捕捉するpropやReactのstateを列挙します。
+
+```tsx
+function RolePicker({ user }: { user: User | undefined }) {
+  const selected = useLinkedSignal(() => user?.role ?? "editor", [user?.role]);
+  return (
+    <>
+      <input type="radio" name="role" value="admin" bindValue={selected} />
+      <input type="radio" name="role" value="editor" bindValue={selected} />
+    </>
+  );
+}
+```
+
+- 依存配列が変わると、そのrenderで新しいsignalを作るため、effectや2回目のrenderなしで書き込んだ値が捨てられます。このとき、`useWritableComputed`と同じく、返るsignalのidentityが変わります。
+- `compute`が読むsignalが変わったときは、同じsignalのまま書き込んだ値が捨てられます。identityは変わりません。
 
 ## useSignalEffect
 

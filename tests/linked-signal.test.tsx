@@ -1,0 +1,219 @@
+/** @jsxImportSource react-fine-grained-signals/jsx */
+// @vitest-environment jsdom
+
+import { act } from "react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { batch, effect, isSignal, linkedSignal, signal, useLinkedSignal, useSignalValue } from "../src/index.js";
+import type { Signal } from "../src/index.js";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("linkedSignal", () => {
+  it("shows the computed value until written, and drops the write when the source changes", () => {
+    const role = signal("editor");
+    const selected = linkedSignal(() => role.value);
+    expect(isSignal(selected)).toBe(true);
+    expect(selected.value).toBe("editor");
+
+    selected.value = "admin";
+    expect(selected.value).toBe("admin");
+    expect(selected.peek()).toBe("admin");
+
+    role.value = "viewer";
+    expect(selected.value).toBe("viewer");
+  });
+
+  it("notifies subscribers of writes and of the reset, and not of an unchanged write", () => {
+    const role = signal("editor");
+    const selected = linkedSignal(() => role.value);
+    const seen: string[] = [];
+    const stop = effect(() => {
+      seen.push(selected.value);
+    });
+
+    selected.value = "admin";
+    selected.value = "admin";
+    role.value = "viewer";
+    selected.value = "viewer";
+    stop();
+
+    expect(seen).toEqual(["editor", "admin", "viewer"]);
+  });
+
+  it("does not bring a dropped write back when the source returns to an earlier value", () => {
+    const role = signal("editor");
+    const selected = linkedSignal(() => role.value);
+    selected.value = "admin";
+    role.value = "viewer";
+    expect(selected.value).toBe("viewer");
+
+    role.value = "editor";
+    expect(selected.value).toBe("editor");
+  });
+
+  it("keeps a write when the source changes and comes back before anything reads it", () => {
+    const role = signal("editor");
+    const selected = linkedSignal(() => role.value);
+    selected.value = "admin";
+    role.value = "viewer";
+    role.value = "editor";
+    expect(selected.value).toBe("admin");
+  });
+
+  it("drops a write when the source changes inside the batch that made it", () => {
+    const role = signal("editor");
+    const selected = linkedSignal(() => role.value);
+    batch(() => {
+      selected.value = "admin";
+      role.value = "viewer";
+    });
+    expect(selected.value).toBe("viewer");
+  });
+
+  it("keeps a write made before the first read until the source changes", () => {
+    const role = signal("editor");
+    const selected = linkedSignal(() => role.value);
+    selected.value = "admin";
+    expect(selected.value).toBe("admin");
+
+    role.value = "viewer";
+    expect(selected.value).toBe("viewer");
+  });
+
+  it("keeps a write while a source signal changes but the computed value does not", () => {
+    const role = signal<string | undefined>("editor");
+    const fallback = signal(0);
+    const selected = linkedSignal(() => {
+      void fallback.value;
+      return role.value ?? "editor";
+    });
+    selected.value = "admin";
+
+    fallback.value = 1;
+    expect(selected.value).toBe("admin");
+    role.value = undefined;
+    expect(selected.value).toBe("admin");
+
+    role.value = "viewer";
+    expect(selected.value).toBe("viewer");
+  });
+
+  it("rethrows a failing computation from reads but not from writes", () => {
+    const role = signal<string | Error>(new Error("not loaded"));
+    const selected = linkedSignal(() => {
+      const value = role.value;
+      if (value instanceof Error) throw value;
+      return value;
+    });
+    expect(() => selected.value).toThrow("not loaded");
+
+    expect(() => {
+      selected.value = "admin";
+    }).not.toThrow();
+    expect(() => selected.value).toThrow("not loaded");
+
+    role.value = "editor";
+    expect(selected.value).toBe("editor");
+  });
+});
+
+describe("useLinkedSignal", () => {
+  type Role = "admin" | "editor" | "viewer";
+  const roles: readonly Role[] = ["admin", "editor", "viewer"];
+
+  function RolePicker({ role, onRender }: { role: Role | undefined; onRender?: () => void }) {
+    onRender?.();
+    const selected = useLinkedSignal<Role>(() => role ?? "editor", [role]);
+    return (
+      <form aria-label="role">
+        {roles.map((value) => (
+          <input key={value} type="radio" name="role" value={value} aria-label={value} bindValue={selected} />
+        ))}
+      </form>
+    );
+  }
+
+  function checked(): Role | undefined {
+    return roles.find((value) => (screen.getByLabelText(value) as HTMLInputElement).checked);
+  }
+
+  it("binds a radio group that starts at the prop, takes the user's choice, and resets when the prop changes", () => {
+    const view = render(<RolePicker role={undefined} />);
+    expect(checked()).toBe("editor");
+
+    view.rerender(<RolePicker role="viewer" />);
+    expect(checked()).toBe("viewer");
+
+    fireEvent.click(screen.getByLabelText("admin"));
+    expect(checked()).toBe("admin");
+
+    view.rerender(<RolePicker role="viewer" />);
+    expect(checked()).toBe("admin");
+
+    view.rerender(<RolePicker role="editor" />);
+    expect(checked()).toBe("editor");
+  });
+
+  it("renders once when the dependency changes", () => {
+    const onRender = vi.fn();
+    const view = render(<RolePicker role={undefined} onRender={onRender} />);
+    onRender.mockClear();
+
+    view.rerender(<RolePicker role="admin" onRender={onRender} />);
+    expect(onRender).toHaveBeenCalledTimes(1);
+    expect(checked()).toBe("admin");
+  });
+
+  it("keeps its identity and resets when a signal read by the computation changes", () => {
+    const role = signal<Role>("editor");
+    const identities: Signal<Role>[] = [];
+    let selected!: Signal<Role>;
+    function Reader() {
+      selected = useLinkedSignal(() => role.value);
+      identities.push(selected);
+      return <output aria-label="selected">{useSignalValue(selected)}</output>;
+    }
+    render(<Reader />);
+
+    act(() => {
+      selected.value = "admin";
+    });
+    expect(screen.getByLabelText("selected").textContent).toBe("admin");
+
+    act(() => {
+      role.value = "viewer";
+    });
+    expect(screen.getByLabelText("selected").textContent).toBe("viewer");
+    expect(new Set(identities).size).toBe(1);
+  });
+
+  it("treats omitted and empty dependencies as the same", () => {
+    const identities: unknown[] = [];
+    function Reader({ dependencies }: { dependencies: number[] | undefined }) {
+      const value = useLinkedSignal(() => 1, dependencies);
+      identities.push(value);
+      return <output>{useSignalValue(value)}</output>;
+    }
+    const view = render(<Reader dependencies={undefined} />);
+    view.rerender(<Reader dependencies={[]} />);
+    expect(new Set(identities).size).toBe(1);
+  });
+
+  it("reports a dependency length change", () => {
+    function Reader({ dependencies }: { dependencies: number[] }) {
+      const value = useLinkedSignal(() => 1, dependencies);
+      return <output>{useSignalValue(value)}</output>;
+    }
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const view = render(<Reader dependencies={[1]} />);
+    expect(() => view.rerender(<Reader dependencies={[1, 2]} />)).toThrow(
+      /useLinkedSignal: dependencies length changed from 1 to 2/,
+    );
+  });
+});

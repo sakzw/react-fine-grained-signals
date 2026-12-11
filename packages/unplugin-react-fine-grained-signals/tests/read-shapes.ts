@@ -68,7 +68,7 @@ export interface Run {
   readonly knownLimitation?: Deviation;
 }
 
-export const prelude = `import { computed, deepCollectionSignal, deepSignal, signal, untracked, useComputed, useSignalEffect } from "react-fine-grained-signals";
+export const prelude = `import { computed, deepCollectionSignal, deepSignal, linkedSignal, signal, untracked, useComputed, useLinkedSignal, useSignalEffect } from "react-fine-grained-signals";
 import * as rfgs from "react-fine-grained-signals";
 import { Show } from "react-fine-grained-signals/utils";
 import { forwardRef, memo, use, useCallback, useEffect, useMemo, useReducer, useState } from "react";
@@ -553,6 +553,19 @@ export const cases: readonly Case[] = [
     body: "const c = useComputed(() => 1); const x = c.peek();",
     jsx: "{x}",
     token: "c.peek(",
+  },
+  {
+    name: "peek on a linkedSignal",
+    module: "const linked = linkedSignal(() => s.value * 2);",
+    body: "const x = linked.peek();",
+    jsx: "{x}",
+    token: "linked.peek(",
+  },
+  {
+    name: "peek on a useLinkedSignal result",
+    body: "const l = useLinkedSignal(() => 1); const x = l.peek();",
+    jsx: "{x}",
+    token: "l.peek(",
   },
 
   // Read shapes.

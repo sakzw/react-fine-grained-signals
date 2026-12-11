@@ -47,13 +47,13 @@ computed<T>(options: { get: () => T; set: (value: T) => void }): Signal<T>
 A lazily evaluated derived value. It re-evaluates on the next read after a
 dependency its getter read has changed.
 
-A computed is linked into the signals it read only while something subscribes
+A computed is registered with the signals it read only while something subscribes
 to it (an `effect`, `useSignalValue`, a tracked component). With no subscriber,
 as in Preact signals, it records the versions of what it read and checks them
 on its next read, so those signals never keep it alive: it is garbage collected
-once your code drops it, with no owner or release call. It links when something
-subscribes, without running its getter again, and unlinks when its last
-subscriber leaves; its next read then runs the getter again.
+once your code drops it, with no owner or release call. It registers when
+something subscribes, without running its getter again, and unregisters when
+its last subscriber leaves; its next read then runs the getter again.
 
 Pass `{ get, set }` for a writable computed. The getter stays the source of
 truth; assigning `.value` calls the setter, untracked and inside a batch.
@@ -79,6 +79,30 @@ If the getter throws, the error is cached and rethrown from `.value` and
 <Demo title="Computed values">
   <ComputedDemo />
 </Demo>
+
+## linkedSignal
+
+```ts
+linkedSignal<T>(compute: () => T): Signal<T>
+```
+
+A writable signal that shows the value `compute` returns until something
+writes to it, like Angular's `linkedSignal`. A written value is kept until the
+computed value changes (by `Object.is`); the signal then drops it and shows the
+computed value again. Use it for an input that starts from loaded data, lets
+the user change it, and starts over when the data changes.
+
+```ts
+const role = signal<'admin' | 'editor' | 'viewer'>('editor')
+const selected = linkedSignal(() => role.value)
+
+selected.value = 'admin' // selected.value is 'admin'
+role.value = 'viewer' // selected.value is 'viewer' again
+```
+
+A `compute` that returns a new object or array on every run drops the write
+whenever it runs again, so return a primitive or a reused object. In a
+component, use `useLinkedSignal`.
 
 ## effect
 

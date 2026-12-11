@@ -54,7 +54,7 @@ Creates a read-only computed signal whose identity stays stable while its depend
 - Fast Refresh may recreate this memoized computed after an edit, so updated getters take effect while React component state is preserved. This is development behavior; production identity remains stable across ordinary renders.
 - **To capture a non-signal value**, list it: `useComputed(() => count.value * step, [step])`.
 - Keep the array's length and order fixed. A length change, including switching between omitted (or `[]`) and a non-empty list, throws before `useMemo` creates a replacement computed; React's warning-only length check can otherwise preserve the old computed closure.
-- Nothing needs releasing: a computed with no subscriber is not linked into the signals it read (see [`computed`](./core-primitives.md#computed)), so one the component no longer uses (after an unmount, a dependency change, or a render that never commits) is garbage collected with it.
+- Nothing needs releasing: a computed with no subscriber is not registered with the signals it read (see [`computed`](./core-primitives.md#computed)), so one the component no longer uses (after an unmount, a dependency change, or a render that never commits) is garbage collected with it.
 
 ## useWritableComputed
 
@@ -63,6 +63,29 @@ useWritableComputed<T>(options: WritableComputedOptions<T>, dependencies?: Depen
 ```
 
 Creates a writable computed signal from `{ get, set }`. It returns `Signal<T>`, so it can be passed to a matching `bindValue` or `bindChecked`. The dependency rules are those of `useComputed`: omitting `dependencies` is the same as `[]`, and `get` and `set` must list any non-signal value they capture. When dependencies change, the render creates a separate computed with the new getter and setter, so the returned signal's identity changes; the previous signal keeps its own callbacks. For form binding, the getter is the displayed value: if the setter rejects or normalizes input, the binding restores the getter result after React has observed the user event.
+
+## useLinkedSignal
+
+```ts
+useLinkedSignal<T>(compute: () => T, dependencies?: DependencyList): Signal<T>
+```
+
+Creates a [`linkedSignal`](./core-primitives.md#linkedsignal) whose identity stays stable while its dependency array is unchanged: a writable signal that shows `compute`'s value until it is written, and drops the written value when that value changes. The dependency rules are those of `useComputed`; list any prop or React state `compute` captures.
+
+```tsx
+function RolePicker({ user }: { user: User | undefined }) {
+  const selected = useLinkedSignal(() => user?.role ?? "editor", [user?.role]);
+  return (
+    <>
+      <input type="radio" name="role" value="admin" bindValue={selected} />
+      <input type="radio" name="role" value="editor" bindValue={selected} />
+    </>
+  );
+}
+```
+
+- A change in the dependency array creates a new signal during that render, so the written value is dropped without an effect or a second render. The returned signal's identity changes then, as for `useWritableComputed`.
+- A change in a signal `compute` reads drops the written value in place; the identity stays the same.
 
 ## useSignalEffect
 

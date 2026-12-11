@@ -42,7 +42,7 @@ computed<T>(options: { get: () => T; set: (value: T) => void }): Signal<T>
 
 遅延評価される読み取り専用の派生値を作成します。`signal` と同じ `.value` と `.peek()` を公開し、getterが読んだ依存が変化したあと、次の読み取り時に再評価されます。
 
-computedが読んだsignalにlinkされるのは、何か（`effect`、`useSignalValue`、tracked component）が購読している間だけです。購読者がいないときは、Preact signalsと同じく読んだもののversionを記録して次の読み取りで確認するので、signalがcomputedを保持し続けることはありません。どこで作ったものでも、持ち主や解放の呼び出しなしに、コードから参照されなくなればgarbage collectされます。何かが購読するとgetterを再実行せずにlinkし、最後の購読者が抜けるとlinkを外します。そのあとの読み取りではgetterを再実行します。購読者がいない間にgetterの中で作った`effect`は、読み取りが返った時点で破棄されます。購読してもgetterは再実行されないため、購読者がつく前に一度読んだcomputedでは、依存が変わるまでそのeffectは存在しません。また、getterの中のeffectから、評価中のcomputedに依存するcomputedを読まないでください。この循環はサポートしておらず、effectで`Computed cycle detected`が投げられたり、1つ前の値が見えたりします。getterの中でsignalに書くことも避けてください。effectのcleanupが、signalに書くgetterを持つcomputedを読むと、そのcleanupの後ろに並んでいるeffectに更新が届かないことがあります。
+computedが読んだsignalに登録されるのは、何か（`effect`、`useSignalValue`、tracked component）が購読している間だけです。購読者がいないときは、Preact signalsと同じく読んだもののversionを記録して次の読み取りで確認するので、signalがcomputedを保持し続けることはありません。どこで作ったものでも、持ち主や解放の呼び出しなしに、コードから参照されなくなればgarbage collectされます。何かが購読するとgetterを再実行せずに登録し、最後の購読者が抜けると登録を外します。そのあとの読み取りではgetterを再実行します。購読者がいない間にgetterの中で作った`effect`は、読み取りが返った時点で破棄されます。購読してもgetterは再実行されないため、購読者がつく前に一度読んだcomputedでは、依存が変わるまでそのeffectは存在しません。また、getterの中のeffectから、評価中のcomputedに依存するcomputedを読まないでください。この循環はサポートしておらず、effectで`Computed cycle detected`が投げられたり、1つ前の値が見えたりします。getterの中でsignalに書くことも避けてください。effectのcleanupが、signalに書くgetterを持つcomputedを読むと、そのcleanupの後ろに並んでいるeffectに更新が届かないことがあります。
 
 getterとsetterを持つオブジェクトを渡すと、書き込み可能なcomputedを作成します。getterが値の真偽を決め、`.value`への代入はユーザー定義のsetterを呼びます。別のsignalへ値をコピーするものではありません。setterは依存追跡なし、かつbatch内で実行されるため、setter内で別のsignalを読むことはcomputedの依存にならず、複数の書き込みはsetter完了後に購読者へ通知されます。
 
@@ -71,6 +71,32 @@ getterだけの形式は引き続き`ReadonlySignal<T>`で、書き込みが必�
 再評価の引き金になった書き込みはそのまま正常に完了します。エラーはキャッシュされ、そのcomputedを次に読み取ったときの `.value` と `.peek()` から再度投げ直されるため、Reactの描画中に `useSignalValue` / `useSignalTracking()` がそのcomputedを読み取った場合はError Boundaryまで届きます。
 
 getterが失敗する前に読んでいた依存であれば、その後の書き込みで次回読み取り時に正しく再評価され、getterが成功する入力に戻ればcomputedは復帰します。一方、getterが例外を投げるより前に到達できず読まれなかった依存は追跡されないため、その依存だけへの書き込みはそれ単独では再評価を引き起こしません。
+
+## linkedSignal
+
+```ts
+linkedSignal<T>(compute: () => T): Signal<T>
+```
+
+書き込まれるまでは`compute`の返す値を示す、書き込み可能なsignalを作ります。書き込んだ値は、計算した値が変わるまで保たれます。変わると、書き込んだ値を捨てて計算した値に戻ります。Angularの`linkedSignal`と同じ動きです。読み込んだデータを初めの値にし、ユーザーが変更でき、データが変わったらやり直す入力欄に使います。
+
+```ts
+const role = signal<"admin" | "editor" | "viewer">("editor");
+const selected = linkedSignal(() => role.value);
+
+selected.value = "admin";
+console.log(selected.value); // "admin"
+
+role.value = "viewer";
+console.log(selected.value); // "viewer": 元の値が変わったので、書き込みは捨てられた
+```
+
+- `compute`はcomputedのgetterと同じように追跡されます。書き込みが捨てられるのは、読んだsignalのどれかが変わったときではなく、結果が`Object.is`で変わったときです。そのため`() => user.value?.role ?? "editor"`は、`user`が変わっても結果が同じならユーザーの選択を残します。
+- 実行のたびに新しいobjectや配列を返す`compute`では、再実行のたびに書き込みが捨てられます。primitiveを返すか、入力が変わらない間は同じobjectを返してください。
+- 示している値と等しい値を書いても、ほかのsignalと同じく何も通知されません。
+- 元の値が変わる前の書き込みは、元の値があとでその時の値に戻っても捨てられたままです。元の値が変わって、signalが読まれないうちに戻った場合は、signalはその変化を見ていないので書き込みが残ります。
+- `compute`が例外を投げると、computedと同じく読み取りでその例外が投げ直されます。書き込みは例外を投げません。元の値が新しい値で回復したときに捨てられます。
+- 返る`Signal<T>`は`bindValue`、`bindChecked`、select bindingに渡せます。component内では[`useLinkedSignal`](./hooks.ja.md#uselinkedsignal)を使います。
 
 ## effect
 

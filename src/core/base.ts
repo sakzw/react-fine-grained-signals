@@ -93,6 +93,48 @@ export function computed<T>(source: (() => T) | WritableComputedOptions<T>): Rea
   return coreRuntime.computed(source.get, source.set) as unknown as Signal<T>;
 }
 
+const NO_SOURCE: unique symbol = Symbol();
+
+/**
+ * Creates a writable signal whose value is computed from `compute` until it is
+ * written. A written value is kept until the computed value changes (by
+ * `Object.is`); the signal then shows the computed value again.
+ */
+export function linkedSignal<T>(compute: () => T): Signal<T> {
+  const source = computed(compute);
+  const written = signal<{ readonly value: T; readonly epoch: number } | undefined>(undefined);
+  // `epoch` counts the source values this signal has seen. A write belongs to
+  // the epoch it was made in, so a source that changes and comes back to an
+  // earlier value does not bring back a write the change discarded. These
+  // are plain variables: a getter must not write signals.
+  let seen: T | typeof NO_SOURCE = NO_SOURCE;
+  let epoch = 0;
+  const linked = computed({
+    get: () => {
+      const next = source.value;
+      if (seen === NO_SOURCE || !Object.is(next, seen)) {
+        seen = next;
+        epoch++;
+      }
+      const current = written.value;
+      return current !== undefined && current.epoch === epoch ? current.value : next;
+    },
+    set: (value) => {
+      // Catch up with the source first, so the write is not tied to an epoch
+      // a source change has already ended. A failing `compute` is not the
+      // writer's error: reads rethrow it, and the write stays in the current
+      // epoch, which a recovered source with a new value ends.
+      try {
+        linked.peek();
+      } catch {
+        // Reported by reads.
+      }
+      written.value = { value, epoch };
+    },
+  });
+  return linked;
+}
+
 /** Runs a reactive side effect and returns a disposer. */
 export function effect(fn: () => void | (() => void)): () => void {
   return coreRuntime.effect(fn);

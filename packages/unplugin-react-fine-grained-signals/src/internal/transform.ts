@@ -5321,9 +5321,11 @@ const signalFactories: ReadonlySet<string> = new Set([
   "computed",
   "deepSignal",
   "deepCollectionSignal",
+  "linkedSignal",
   "useSignal",
   "useComputed",
   "useWritableComputed",
+  "useLinkedSignal",
   "useDeepSignal",
   "useDeepCollectionSignal",
 ]);

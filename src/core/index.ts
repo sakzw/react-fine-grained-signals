@@ -3,6 +3,7 @@ export {
   computed,
   effect,
   isSignal,
+  linkedSignal,
   signal,
   untracked,
   type ReadonlySignal,

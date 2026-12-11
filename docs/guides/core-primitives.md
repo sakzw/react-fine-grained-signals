@@ -42,7 +42,7 @@ computed<T>(options: { get: () => T; set: (value: T) => void }): Signal<T>
 
 Creates a lazily evaluated, read-only derived value. It exposes the same `.value` and `.peek()` as `signal`, and re-evaluates on the next read after a dependency its getter read has changed.
 
-A computed is linked into the signals it read only while something subscribes to it (an `effect`, `useSignalValue`, a tracked component). With no subscriber, as in Preact signals, it records the versions of what it read and checks them on its next read, so those signals never keep it alive: wherever it was created, it is garbage collected once your code drops it, with no owner or release call. It links when something subscribes, without running its getter again, and unlinks when its last subscriber leaves; its next read then runs the getter again. An `effect` created inside its getter while nothing subscribes is disposed when the read returns. Because subscribing does not run the getter again, a computed read once before it gained a subscriber has no such effect until a dependency changes. Effects in a getter must also not read a computed that depends on the one being evaluated. That cycle is not supported; the effect can throw `Computed cycle detected` or see a value one step behind. Keep signal writes out of a getter as well: when an effect's cleanup reads a computed whose getter writes a signal, the effects queued behind that cleanup can miss the update.
+A computed is registered with the signals it read only while something subscribes to it (an `effect`, `useSignalValue`, a tracked component). With no subscriber, as in Preact signals, it records the versions of what it read and checks them on its next read, so those signals never keep it alive: wherever it was created, it is garbage collected once your code drops it, with no owner or release call. It registers when something subscribes, without running its getter again, and unregisters when its last subscriber leaves; its next read then runs the getter again. An `effect` created inside its getter while nothing subscribes is disposed when the read returns. Because subscribing does not run the getter again, a computed read once before it gained a subscriber has no such effect until a dependency changes. Effects in a getter must also not read a computed that depends on the one being evaluated. That cycle is not supported; the effect can throw `Computed cycle detected` or see a value one step behind. Keep signal writes out of a getter as well: when an effect's cleanup reads a computed whose getter writes a signal, the effects queued behind that cleanup can miss the update.
 
 Pass a getter and setter object to create a writable computed value. The getter remains the source of truth; assigning `.value` calls the user setter and does not copy a value into a second signal. The setter runs untracked and inside a batch, so reading other signals in the setter does not add dependencies and multiple writes notify observers after the setter finishes.
 
@@ -71,6 +71,32 @@ The getter-only form remains `ReadonlySignal<T>` and cannot be used with writabl
 The write that triggered re-evaluation still completes normally. The error is cached and rethrown from `.value` and `.peek()` on the next read of that computed instead, so a `useSignalValue`/`useSignalTracking()` read of it during React's render reaches an Error Boundary.
 
 A later write to a dependency the getter did read before failing correctly triggers re-evaluation on the next read, so the computed recovers once its inputs make the getter succeed again. A dependency the getter never reached because it threw first is not tracked, so a write to only that dependency does not by itself trigger re-evaluation.
+
+## linkedSignal
+
+```ts
+linkedSignal<T>(compute: () => T): Signal<T>
+```
+
+Creates a writable signal that shows the value `compute` returns until something writes to it. A written value is kept until the computed value changes; the signal then drops it and shows the computed value again. It works like Angular's `linkedSignal`. Use it for an input that starts from loaded data, lets the user change it, and starts over when the data changes.
+
+```ts
+const role = signal<"admin" | "editor" | "viewer">("editor");
+const selected = linkedSignal(() => role.value);
+
+selected.value = "admin";
+console.log(selected.value); // "admin"
+
+role.value = "viewer";
+console.log(selected.value); // "viewer": the source changed, so the write is gone
+```
+
+- `compute` is tracked like a computed getter. A write is dropped when its result changes by `Object.is`, not when any signal it read changes, so `() => user.value?.role ?? "editor"` keeps the user's choice while `user` changes without changing that result.
+- A `compute` that returns a new object or array on every run drops the write whenever it runs again. Return a primitive, or an object that is reused while its inputs are unchanged.
+- A write that equals the shown value notifies nothing, as for any signal.
+- A write made before the source changed is dropped even if the source later returns to the value it had then. If the source changes and changes back before anything reads the signal, the signal never sees the change and the write stays.
+- When `compute` throws, reads rethrow the error, as for a computed. A write does not throw; it is dropped when the source recovers with a new value.
+- The returned `Signal<T>` works with `bindValue`, `bindChecked`, and select bindings. In a component, use [`useLinkedSignal`](./hooks.md#uselinkedsignal).
 
 ## effect
 

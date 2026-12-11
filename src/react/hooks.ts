@@ -1,5 +1,13 @@
 import { useCallback, useEffect as useReactEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { computed, deepCollectionSignal, deepSignal, isSignal, signal, untracked } from "../core/index.js";
+import {
+  computed,
+  deepCollectionSignal,
+  deepSignal,
+  isSignal,
+  linkedSignal,
+  signal,
+  untracked,
+} from "../core/index.js";
 import { detachedEffect } from "../core/base.js";
 import type {
   DeepCollectionSignal,
@@ -282,6 +290,18 @@ export function useComputed<T>(getValue: () => T, dependencies?: DependencyList)
 export function useWritableComputed<T>(options: WritableComputedOptions<T>, dependencies?: DependencyList): Signal<T> {
   useFixedDependencyLength("useWritableComputed", "UseWritableComputedDependencyLengthChangeError", dependencies);
   return useMemo(() => computed(options), dependencies ?? EMPTY_DEPENDENCIES);
+}
+
+/**
+ * Creates a {@link linkedSignal} with a stable identity: a writable signal that
+ * shows `compute`'s value until it is written, and drops the written value
+ * when the computed value changes. The dependency rules are those of
+ * {@link useComputed}. A dependency change creates a new signal, so a written
+ * value is dropped then as well.
+ */
+export function useLinkedSignal<T>(compute: () => T, dependencies?: DependencyList): Signal<T> {
+  useFixedDependencyLength("useLinkedSignal", "UseLinkedSignalDependencyLengthChangeError", dependencies);
+  return useMemo(() => linkedSignal(compute), dependencies ?? EMPTY_DEPENDENCIES);
 }
 
 /**

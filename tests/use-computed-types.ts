@@ -1,4 +1,4 @@
-import { useComputed, useWritableComputed } from "../src/index.js";
+import { linkedSignal, useComputed, useLinkedSignal, useWritableComputed } from "../src/index.js";
 import type { ReadonlySignal, Signal } from "../src/index.js";
 
 // Type-only checks, verified by `pnpm typecheck`.
@@ -24,4 +24,23 @@ export function useWritableComputedRejectsGetter() {
 export function readOnlyIsNotWritable(): Signal<number> {
   // @ts-expect-error a read-only computed is not a writable signal.
   return useComputed(() => 1);
+}
+
+export function linkedForm(): Signal<"a" | "b"> {
+  return useLinkedSignal<"a" | "b">(() => "a", []);
+}
+
+export function linkedPrimitiveForm(): Signal<number> {
+  return linkedSignal(() => 1);
+}
+
+export function useLinkedSignalRejectsOptions() {
+  // @ts-expect-error useLinkedSignal takes a computation only.
+  return useLinkedSignal({ get: () => 1, set: (_next: number) => {} });
+}
+
+export function linkedSignalRejectsWrongValue() {
+  const linked = linkedSignal(() => 1);
+  // @ts-expect-error a linked signal is written with its computed type.
+  linked.value = "1";
 }
