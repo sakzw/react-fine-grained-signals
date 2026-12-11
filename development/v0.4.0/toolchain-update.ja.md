@@ -63,6 +63,23 @@ Vite 8.4はWindows用の`napi-windows-process-start-time`をoptionalに使う。
 
 ゲート: lint、fmt:check、typecheck（runtime・transform・examples・website）、runtime vitest（46ファイル・982件）、transform（12ファイル・2119件）、build、size（予算内）、consumer、`test:browser`（53件）、website（build、smoke）が通った。CPUの負荷で、runtimeの初回は2ファイルのworkerの起動が失敗したが、その2ファイルを単独で流すと通った。
 
+## 2026-12-10の更新
+
+次の版の公開前に、同じ方針（公開から1日以上たった最新版）でもう一度上げた。
+
+- root: `tsdown` 0.23.9、`vite` 8.4.2、`oxlint` 1.97.0、`oxfmt` 0.82.0
+- plugin: `@babel/types` 8.1.6、`@rspack/core` 2.3.7、`rollup` 4.70.1、`tsdown` 0.23.9
+- website・examples/react-router: `vite` 8.4.2
+- `packageManager`: pnpm 12.28.0（3つのmanifest）
+- Node 26.15.0（2026-12-07）。`devEngines.runtime`とwebsite系workflowの`runtime:`。
+- 見送り（公開から1日未満）: `react-router`・`@react-router/*` 8.5.4、`rollup` 4.70.2、pnpm 12.29.0（`next-12`タグ）
+- 見送り（非互換）: `waku` 1.0.0-rc.6。`waku/vite-plugins`から`unstable_notFoundPlugin`が消え、`vocs` 2.14.1（最新）のwebsiteのbuildが失敗する。rc.5のまま。
+- Actionsの`uses:`、`gh-actions-lock`、Playwrightのコンテナはすでに最新だった。
+
+`tsdown` 0.23.9はpackageにagent skillsを同梱し、pnpm 12.28が`tsdown  skills`を承認待ちとして表示する。承認はしていない。`--frozen-lockfile`のinstallは承認待ちがあっても成功する。
+
+ゲート（Node 26.15.0）: lint、fmt:check、typecheck（runtime・transform・examples・website）、runtime vitest（`--maxWorkers=2`）、transform（12ファイル・2129件）、build、size（予算内）、consumer、`test:browser`（53件）、website（build、smoke）が通った。
+
 ## tagからのReleaseとPagesの自動化（2026-12-06）
 
 `v*`のtagをpushすると、GitHub ReleaseとPagesのdeployが自動で進むようにした。npm publishは従来どおり手元で行い、そのあとでtagをpushする。
