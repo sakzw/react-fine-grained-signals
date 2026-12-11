@@ -282,76 +282,15 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
     return adapter.hasActiveSubscriber();
   }
 
-  /**
-   * The realm's built-in prototype objects, rejected deliberately rather than by
-   * accident. Several of them look exactly like plain data to the rest of this
-   * module: `Array.prototype` is array-exotic (so `Array.isArray` short-circuits
-   * the prototype check below), while `Error.prototype`, `Date.prototype`,
-   * `Promise.prototype`, `String.prototype`, ... all inherit straight from
-   * `Object.prototype` and expose only extensible, writable data properties, so
-   * neither `assertExtensible` nor `assertDataProperties` stops them. Adopting
-   * one as deep state would let the `set` trap `Reflect.set` onto the real,
-   * globally shared intrinsic. Some of them (`Object.prototype.__proto__`,
-   * `Map.prototype.size`, ...) happen to be caught today by the accessor check,
-   * but that protection is incidental and asymmetric; this set makes it uniform.
-   *
-   * Built from `globalThis` so an engine missing a builtin simply contributes
-   * nothing. Only this realm's intrinsics are listed: an object from another
-   * realm already fails the `Object.prototype` identity check below (the one
-   * exception being a cross-realm array, which stays accepted as it is today).
-   */
-  const INTRINSIC_PROTOTYPES: ReadonlySet<object> = (() => {
-    const prototypes = new Set<object>();
-    for (const name of [
-      "Object",
-      "Array",
-      "Function",
-      "Boolean",
-      "Number",
-      "String",
-      "Symbol",
-      "BigInt",
-      "Date",
-      "RegExp",
-      "Error",
-      "AggregateError",
-      "EvalError",
-      "RangeError",
-      "ReferenceError",
-      "SyntaxError",
-      "TypeError",
-      "URIError",
-      "Map",
-      "Set",
-      "WeakMap",
-      "WeakSet",
-      "WeakRef",
-      "FinalizationRegistry",
-      "Promise",
-      "ArrayBuffer",
-      "SharedArrayBuffer",
-      "DataView",
-    ]) {
-      const intrinsic = (globalThis as unknown as Record<string, unknown>)[name];
-      if (typeof intrinsic !== "function") continue;
-      const prototype: unknown = (intrinsic as { prototype?: unknown }).prototype;
-      if ((typeof prototype === "object" && prototype !== null) || typeof prototype === "function") {
-        prototypes.add(prototype as object);
-      }
-    }
-    return prototypes;
-  })();
-
-  const isIntrinsicPrototype = (value: unknown): boolean => isObjectLike(value) && INTRINSIC_PROTOTYPES.has(value);
-
   function isPlainObjectOrArray(value: unknown): value is object {
     if (typeof value !== "object" || value === null || adapter.isSignal(value)) return false;
-    // Before `Array.isArray`, which would otherwise wave `Array.prototype`
-    // through: it is array-exotic, extensible, and carries only data properties.
-    if (INTRINSIC_PROTOTYPES.has(value)) return false;
-    if (Array.isArray(value)) return true;
+    // `Array.prototype` is array-exotic, extensible and holds only data
+    // properties, so it would otherwise count as an array.
+    if (Array.isArray(value)) return value !== Array.prototype;
     const prototype = Object.getPrototypeOf(value);
-    return prototype === Object.prototype || prototype === null;
+    // `Object.prototype` itself has a null prototype but is not data: reading
+    // `state.value.__proto__` returns it, and it is handed back as it is.
+    return prototype === Object.prototype || (prototype === null && value !== Object.prototype);
   }
 
   /**
@@ -420,29 +359,16 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
 
   function assertDeepDataGraph(value: unknown, support: CollectionSupport | undefined): boolean {
     if (!isObjectLike(value)) return false;
-    // A value can be reachable both as reactive plain data and through an opaque
-    // value. A proxy beneath an opaque value cannot be unwrapped without changing
-    // that value's observable identity, so reject it instead of leaking a proxy
-    // into the raw tree.
-    const seen = new WeakMap<object, number>();
-    const pending: Array<{ value: object; insideOpaque: boolean }> = [{ value, insideOpaque: false }];
+    // An opaque value is stored exactly as given and never inspected, so a
+    // proxy inside one stays there.
+    const seen = new WeakSet<object>();
+    const pending: object[] = [value];
     let needsNormalization = false;
 
     while (pending.length > 0) {
-      const { value: current, insideOpaque } = pending.pop() as {
-        value: object;
-        insideOpaque: boolean;
-      };
+      const current = pending.pop() as object;
       const wrapperRaw = toRaw(current);
       if (wrapperRaw !== undefined) {
-        if (insideOpaque) {
-          throw deepError(
-            support,
-            proxyToRaw.has(current)
-              ? "cannot store a deep proxy inside an opaque value"
-              : "cannot store a deep collection view inside an opaque value",
-          );
-        }
         // A proxy that is only a carrier's member is not caught by the check in
         // `prepareDeepValue`, which looks at the assigned value itself.
         const wrapped = rawToMetadata.get(wrapperRaw);
@@ -454,75 +380,51 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
         continue;
       }
       const raw = current;
-      const visitedAs = seen.get(raw) ?? 0;
-      const visitFlag = insideOpaque ? 2 : 1;
-      if ((visitedAs & visitFlag) !== 0) continue;
-      seen.set(raw, visitedAs | visitFlag);
+      if (seen.has(raw)) continue;
+      seen.add(raw);
 
-      // A built-in prototype adopted as reactive data would be written through
-      // by the `set` trap, landing on the realm's shared intrinsic. Reject it
-      // here, ahead of every branch below, so the diagnosis is the same for
-      // `Array.prototype` (which nothing else catches) and for `Object.prototype`
-      // (which only trips the accessor check by accident). Values reached
-      // *through* an opaque one are exempt: they are never proxied and never
-      // written to, and `{ ctor: Array }` reaches `Array.prototype` that way.
-      if (!insideOpaque && isIntrinsicPrototype(raw)) {
+      // Adopted as reactive data, `Array.prototype` would be written through by
+      // the `set` trap onto the realm's shared array prototype. Nothing else
+      // catches it: it is array-exotic, extensible and holds only data
+      // properties. (`Object.prototype` is not plain data, so it is never wrapped.)
+      if (raw === Array.prototype) {
         throw deepError(support, "cannot store a built-in prototype object in deep state");
       }
 
       const plain = isPlainObjectOrArray(raw);
-      const kind = plain ? undefined : nonPlainCollectionKind(raw);
-      if (kind !== undefined && !insideOpaque && support !== undefined && !support[SUPPORT_IS_STANDARD](raw)) {
-        throw deepError(support, "collections require same-realm standard collections");
-      }
-
-      // Without collection support a Map or Set is an opaque value like a
-      // Date: its entries are only inspected so a deep proxy cannot slip into
-      // the raw graph through one. The intrinsic methods read the entries of a
-      // collection from another realm too.
-      if (kind === "Map" || kind === "Set") {
-        const opaque = insideOpaque || support === undefined;
-        if (!opaque) support[SUPPORT_ASSERT_REACTIVE](raw);
-        const inspect = (entry: unknown, key: unknown) => {
-          if (kind === "Map" && isObjectLike(key)) pending.push({ value: key, insideOpaque: opaque });
-          if (isObjectLike(entry)) pending.push({ value: entry, insideOpaque: opaque });
-        };
-        if (kind === "Map") Map.prototype.forEach.call(raw, inspect);
-        else Set.prototype.forEach.call(raw, inspect);
-        continue;
-      }
-      if (kind !== undefined) {
-        if (!insideOpaque && support !== undefined) support[SUPPORT_ASSERT_REACTIVE](raw);
-        continue;
-      }
       if (!plain) {
-        // Class instances, Date, functions, and other opaque values retain their
-        // identity. Inspect their own data descriptors without invoking getters
-        // so a contained deep proxy cannot enter the raw graph.
-        for (const key of Reflect.ownKeys(raw)) {
-          const descriptor = Reflect.getOwnPropertyDescriptor(raw, key);
-          if (descriptor !== undefined && "value" in descriptor && isObjectLike(descriptor.value)) {
-            pending.push({ value: descriptor.value, insideOpaque: true });
+        // Class instances, Date, functions and (in `deepSignal`) every
+        // collection are stored as given. Only a collection's reactive mode
+        // needs its entries validated.
+        const kind = support === undefined ? undefined : nonPlainCollectionKind(raw);
+        if (support !== undefined && kind !== undefined) {
+          if (!support[SUPPORT_IS_STANDARD](raw)) {
+            throw deepError(support, "collections require same-realm standard collections");
+          }
+          support[SUPPORT_ASSERT_REACTIVE](raw);
+          if (kind === "Map" || kind === "Set") {
+            const inspect = (entry: unknown, key: unknown) => {
+              if (kind === "Map" && isObjectLike(key)) pending.push(key);
+              if (isObjectLike(entry)) pending.push(entry);
+            };
+            if (kind === "Map") Map.prototype.forEach.call(raw, inspect);
+            else Set.prototype.forEach.call(raw, inspect);
           }
         }
         continue;
       }
 
-      if (!insideOpaque) {
-        // A raw object another kind of signal already wrapped (for example one
-        // handed out by `peek()`) cannot be adopted here either.
-        const existing = rawToMetadata.get(raw);
-        if (existing !== undefined && existing.support !== support) throw modeError();
-        assertExtensible(raw, support);
-        assertDataProperties(raw, support);
-      }
+      // A raw object another kind of signal already wrapped (for example one
+      // handed out by `peek()`) cannot be adopted here either.
+      const existing = rawToMetadata.get(raw);
+      if (existing !== undefined && existing.support !== support) throw modeError();
+      assertExtensible(raw, support);
+      assertDataProperties(raw, support);
       for (const key of Reflect.ownKeys(raw)) {
         const descriptor = Reflect.getOwnPropertyDescriptor(raw, key);
         if (descriptor !== undefined && "value" in descriptor) {
           const child = descriptor.value;
-          if (isObjectLike(child)) {
-            pending.push({ value: child, insideOpaque });
-          }
+          if (isObjectLike(child)) pending.push(child);
         }
       }
     }
@@ -650,7 +552,6 @@ export function createDeepSignalFactory(adapter: DeepSignalRuntimeAdapter) {
       const raw = toRaw(current);
       if (raw !== undefined) return raw;
       if (!isObjectLike(current)) return current;
-      if (current instanceof WeakMap || current instanceof WeakSet) return current;
       const plain = isPlainObjectOrArray(current);
       const map = support !== undefined && current instanceof Map;
       const set = support !== undefined && current instanceof Set;

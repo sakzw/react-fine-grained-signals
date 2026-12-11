@@ -79,16 +79,16 @@ describe("one collection test for both modes", () => {
     }
   });
 
-  it("finds a deep proxy inside a Map from another realm in plain mode", () => {
+  it("stores a Map holding a deep proxy as given in plain mode", () => {
     const state = deepSignal({ inner: { id: 1 }, opaque: undefined as unknown });
+    const inner = state.value.inner;
     const foreign = runInNewContext("new Map()") as Map<string, unknown>;
-    Map.prototype.set.call(foreign, "inner", state.value.inner);
-    expect(() => {
-      state.value.opaque = foreign;
-    }).toThrow(/^deepSignal\(\) cannot store a deep proxy inside an opaque value$/);
-    const local = new Map<string, unknown>([["inner", state.value.inner]]);
-    expect(() => {
-      state.value.opaque = local;
-    }).toThrow(/cannot store a deep proxy inside an opaque value/);
+    Map.prototype.set.call(foreign, "inner", inner);
+    state.value.opaque = foreign;
+    expect(state.value.opaque).toBe(foreign);
+    const local = new Map<string, unknown>([["inner", inner]]);
+    state.value.opaque = local;
+    expect(state.value.opaque).toBe(local);
+    expect(local.get("inner")).toBe(inner);
   });
 });

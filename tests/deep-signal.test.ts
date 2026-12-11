@@ -365,7 +365,7 @@ describe("deepSignal", () => {
     expect(runs).toBe(1);
   });
 
-  it("rejects deep proxies in every opaque value without changing state", () => {
+  it("stores opaque values holding a deep proxy as given", () => {
     class Box {
       ref: unknown;
 
@@ -384,24 +384,24 @@ describe("deepSignal", () => {
     const date = Object.assign(new Date(), { ref: source });
     const callback = Object.assign(() => undefined, { ref: source });
 
-    expect(() => {
-      state.value.box = new Box(source);
-    }).toThrow(TypeError);
-    expect(() => {
-      state.value.date = date;
-    }).toThrow(TypeError);
-    expect(() => {
-      state.value.callback = callback;
-    }).toThrow(TypeError);
-    expect(() => {
-      state.value.carrier = { opaque: new Box(source) };
-    }).toThrow(TypeError);
+    const box = new Box(source);
+    const carrierBox = new Box(source);
+    state.value.box = box;
+    state.value.date = date;
+    state.value.callback = callback;
+    state.value.carrier = { opaque: carrierBox };
 
-    expect(state.peek().box).toBeUndefined();
-    expect(state.peek().date).toBeUndefined();
-    expect(state.peek().callback).toBeUndefined();
-    expect(state.peek().carrier).toBeUndefined();
-    expect(() => structuredClone(state.peek())).not.toThrow();
+    // Opaque values keep exactly what was put in them, proxies included, and
+    // are never proxied themselves.
+    expect(state.peek().box).toBe(box);
+    expect(state.value.box).toBe(box);
+    expect(state.value.box?.ref).toBe(source);
+    expect(state.value.date).toBe(date);
+    expect(state.value.callback).toBe(callback);
+    expect(state.value.carrier?.opaque).toBe(carrierBox);
+    expect(state.peek().carrier?.opaque.ref).toBe(source);
+    // The proxy inside is not cloneable.
+    expect(() => structuredClone(state.peek())).toThrow();
   });
 
   it("does not rescan a direct deep proxy assignment", () => {
@@ -613,10 +613,16 @@ describe("deepSignal", () => {
       }).toThrow(/use deepCollectionSignal\(\)/);
     });
 
-    it("rejects a deep proxy hidden inside a nested collection", () => {
+    it("keeps a deep proxy inside a nested collection as given", () => {
       const inner = deepSignal({ nested: { value: 1 } });
-      expect(() => deepSignal({ map: new Map([["k", inner.value.nested]]) })).toThrow(/inside an opaque value/);
-      expect(() => deepSignal({ set: new Set([inner.value.nested]) })).toThrow(/inside an opaque value/);
+      const nested = inner.value.nested;
+      const map = new Map([["k", nested]]);
+      const set = new Set([nested]);
+      const state = deepSignal({ map, set });
+      expect(state.value.map).toBe(map);
+      expect(state.value.set).toBe(set);
+      expect(state.value.set.has(nested)).toBe(true);
+      expect(state.value.map.get("k")).toBe(nested);
     });
   });
 
@@ -1139,42 +1145,44 @@ describe("deepSignal", () => {
     expect(Object.getOwnPropertyDescriptor(listState.value.list, "length")?.value).toBe(2);
   });
 
-  it("rejects built-in prototype objects as deep state", () => {
-    const message = /built-in prototype object/;
+  it("rejects Array.prototype and Object.prototype as deep state", () => {
+    const arrayMessage = /built-in prototype object/;
+    // `Array.prototype` is array-exotic with only data properties, so the `set`
+    // trap would have written to the real intrinsic; it is refused by identity.
+    expect(() => deepSignal({ p: Array.prototype })).toThrow(arrayMessage);
+    expect(() => deepSignal({ list: [Array.prototype] })).toThrow(arrayMessage);
+    expect(() => deepSignal(Array.prototype as unknown as object)).toThrow(arrayMessage);
+    // `Object.prototype` is not plain data: it cannot be a root, and nested it
+    // is handed back as it is, never wrapped. Reading `__proto__` returns it.
+    const accessorMessage = /does not support accessor properties/;
+    expect(() => deepSignal(Object.prototype)).toThrow();
+    expect(deepSignal({ p: Object.prototype }).value.p).toBe(Object.prototype);
+    expect((deepSignal({ a: 1 }).value as unknown as { __proto__: unknown }).__proto__).toBe(Object.prototype);
 
-    // `Array.prototype` used to slip through every check: `Array.isArray`
-    // short-circuits the prototype test, and it is extensible with only data
-    // properties, so the `set` trap would have written to the real intrinsic.
-    expect(() => deepSignal({ p: Array.prototype })).toThrow(message);
-    expect(() => deepSignal({ list: [Array.prototype] })).toThrow(message);
-    expect(() => deepSignal(Array.prototype as unknown as object)).toThrow(message);
-    // `Object.prototype` was only ever caught by accident, through its
-    // `__proto__` accessor tripping the accessor check; now it is deliberate.
-    expect(() => deepSignal({ p: Object.prototype })).toThrow(message);
-    expect(() => deepSignal(Object.prototype)).toThrow(message);
-    // These pass the accessor check outright and were accepted before.
-    expect(() => deepSignal({ p: Error.prototype })).toThrow(message);
-    expect(() => deepSignal({ p: Date.prototype })).toThrow(message);
-    expect(() => deepSignal({ p: Promise.prototype })).toThrow(message);
-    expect(() => deepSignal({ p: String.prototype })).toThrow(message);
-    expect(() => deepSignal({ p: WeakMap.prototype })).toThrow(message);
-    // And these now report the same deliberate reason as the rest.
-    expect(() => deepSignal({ p: Map.prototype })).toThrow(message);
-    expect(() => deepSignal({ p: Set.prototype })).toThrow(message);
-    expect(() => deepSignal({ p: RegExp.prototype })).toThrow(message);
-    expect(() => deepSignal({ p: Function.prototype })).toThrow(message);
-
-    // Assigning one later is rejected the same way, and nothing lands on the
-    // shared intrinsic on the way out.
+    // Assigning `Array.prototype` later is rejected the same way, and nothing
+    // lands on the shared intrinsic on the way out.
     const state = deepSignal({ p: 1 as unknown });
     expect(() => {
       state.value.p = Array.prototype;
-    }).toThrow(message);
-    expect(() => {
-      state.value = { p: Object.prototype };
-    }).toThrow(message);
+    }).toThrow(arrayMessage);
     expect(state.peek().p).toBe(1);
     expect(Object.hasOwn(Array.prototype, "p")).toBe(false);
+    state.value.p = Object.prototype;
+    expect(state.value.p).toBe(Object.prototype);
+    expect(Object.hasOwn(Object.prototype, "p")).toBe(false);
+
+    // Other intrinsic prototypes are not special-cased: `Date.prototype` has a
+    // plain prototype and only data properties, so it is wrapped like any
+    // object and writes through the proxy reach the real intrinsic.
+    const dateProto = deepSignal({ p: Date.prototype as unknown as { injected?: number } });
+    try {
+      dateProto.value.p.injected = 1;
+      expect((Date.prototype as { injected?: number }).injected).toBe(1);
+    } finally {
+      delete (Date.prototype as { injected?: number }).injected;
+    }
+    // One with an accessor (`Map.prototype.size`) is refused as any accessor is.
+    expect(() => deepSignal({ p: Map.prototype })).toThrow(accessorMessage);
 
     // Instances of those builtins, and a constructor's own `.prototype` reached
     // through an opaque value, stay perfectly storable.
