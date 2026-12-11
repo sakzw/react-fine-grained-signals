@@ -1,7 +1,7 @@
 /** @jsxImportSource react-fine-grained-signals/jsx */
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, startTransition, use } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { batch, effect, isSignal, linkedSignal, signal, useLinkedSignal, useSignalValue } from "../src/index.js";
@@ -191,6 +191,55 @@ describe("useLinkedSignal", () => {
 
     view.rerender(<RolePicker role="editor" />);
     expect(checked()).toBe("editor");
+  });
+
+  it("keeps the user's choice when a render with new dependencies is thrown away", async () => {
+    const never = new Promise<never>(() => {});
+    function SuspendingPicker({ role, wait }: { role: Role; wait: boolean }) {
+      const selected = useLinkedSignal<Role>(() => role, [role]);
+      if (wait) use(never);
+      return (
+        <form aria-label="role">
+          {roles.map((value) => (
+            <input key={value} type="radio" name="role" value={value} aria-label={value} bindValue={selected} />
+          ))}
+        </form>
+      );
+    }
+    const view = render(<SuspendingPicker role="viewer" wait={false} />);
+    fireEvent.click(screen.getByLabelText("admin"));
+    expect(checked()).toBe("admin");
+
+    // This render runs with ["editor"] and suspends inside the transition, so
+    // React keeps the committed UI and later replaces the render.
+    await act(async () => {
+      startTransition(() => view.rerender(<SuspendingPicker role="editor" wait />));
+    });
+    expect(checked()).toBe("admin");
+    await act(async () => {
+      view.rerender(<SuspendingPicker role="viewer" wait={false} />);
+    });
+    expect(checked()).toBe("admin");
+  });
+
+  it("keeps the same signal and its write across renders that keep the dependencies", () => {
+    const identities: Signal<Role>[] = [];
+    function Reader({ role, label }: { role: Role; label: string }) {
+      const selected = useLinkedSignal<Role>(() => role, [role]);
+      identities.push(selected);
+      return <output aria-label={label}>{useSignalValue(selected)}</output>;
+    }
+    const view = render(<Reader role="viewer" label="a" />);
+    act(() => {
+      identities[0]!.value = "admin";
+    });
+    view.rerender(<Reader role="viewer" label="b" />);
+    expect(screen.getByLabelText("b").textContent).toBe("admin");
+    expect(new Set(identities).size).toBe(1);
+
+    view.rerender(<Reader role="editor" label="b" />);
+    expect(screen.getByLabelText("b").textContent).toBe("editor");
+    expect(new Set(identities).size).toBe(2);
   });
 
   it("renders once when the dependency changes", () => {

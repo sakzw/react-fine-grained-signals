@@ -1,4 +1,4 @@
-import { useCallback, useEffect as useReactEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect as useReactEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import {
   computed,
   deepCollectionSignal,
@@ -260,15 +260,50 @@ export function useWritableComputed<T>(options: WritableComputedOptions<T>, depe
   return useMemo(() => computed(options), useFixedDependencies("useWritableComputed", dependencies));
 }
 
+/** A `useLinkedSignal` signal and the dependencies it was created for. */
+interface LinkedSignalSlot<T> {
+  readonly dependencies: DependencyList;
+  readonly signal: Signal<T>;
+}
+
+function haveSameDependencies(left: DependencyList, right: DependencyList): boolean {
+  // `useFixedDependencies` already keeps the length fixed.
+  return left.every((value, index) => Object.is(value, right[index]));
+}
+
 /**
  * Creates a {@link linkedSignal} with a stable identity: a writable signal that
  * shows `compute`'s value until it is written, and drops the written value
  * when the computed value changes. The dependency rules are those of
  * {@link useComputed}. A dependency change creates a new signal, so a written
  * value is dropped then as well.
+ *
+ * The signal holds the written value, so it is kept in refs, as `useSignal`
+ * keeps its signal, not in `useMemo`, which React may recompute (Fast Refresh
+ * does on every edit) and would lose the write with. A signal for new
+ * dependencies stays pending until the render that created it commits, so a
+ * render React throws away (an interrupted transition, for one) cannot replace
+ * the committed signal; a later render with the same new dependencies reuses
+ * the pending one.
  */
 export function useLinkedSignal<T>(compute: () => T, dependencies?: DependencyList): Signal<T> {
-  return useMemo(() => linkedSignal(compute), useFixedDependencies("useLinkedSignal", dependencies));
+  const resolved = useFixedDependencies("useLinkedSignal", dependencies);
+  const committedRef = useRef<LinkedSignalSlot<T> | undefined>(undefined);
+  const pendingRef = useRef<LinkedSignalSlot<T> | undefined>(undefined);
+  let slot = committedRef.current;
+  if (slot === undefined || !haveSameDependencies(slot.dependencies, resolved)) {
+    const pending = pendingRef.current;
+    slot =
+      pending !== undefined && haveSameDependencies(pending.dependencies, resolved)
+        ? pending
+        : { dependencies: resolved, signal: linkedSignal(compute) };
+    pendingRef.current = slot;
+  }
+  useLayoutEffect(() => {
+    committedRef.current = slot;
+    if (pendingRef.current === slot) pendingRef.current = undefined;
+  }, [slot]);
+  return slot.signal;
 }
 
 /**
