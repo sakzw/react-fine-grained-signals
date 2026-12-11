@@ -89,29 +89,35 @@ describe("lite JSX runtime", () => {
     expect(container.textContent).toBe("first / updatedcomponent child");
   });
 
-  it("throws clear runtime errors for binding props and Signal-valued host attributes", () => {
+  // The static misuse checks run from the development entry only; the production
+  // entry's behavior is pinned in tests/jsx-production-misuse.test.tsx.
+  const dev = (type: string, props: Record<string, unknown>) =>
+    liteJsxDEV(type as never, props, undefined, false, undefined, undefined);
+
+  it("throws clear development errors for binding props and Signal-valued host attributes", () => {
     const source = signal("value");
-    expect(() => liteJsx("input", { bindValue: source }, undefined)).toThrow(
-      /form bindings require the default JSX runtime/,
-    );
-    expect(() => liteJsx("div", { title: source }, undefined)).toThrow(/Signal-valued title props/);
-    expect(() => liteJsx("div", { style: { color: source } }, undefined)).toThrow(/Signal-valued style\.color/);
+    expect(() => dev("input", { bindValue: source })).toThrow(/form bindings require the default JSX runtime/);
+    expect(() => dev("input", { bindChecked: source })).toThrow(/form bindings require the default JSX runtime/);
+    expect(() => dev("div", { title: source })).toThrow(/Signal-valued title props/);
+    expect(() => dev("div", { style: { color: source } })).toThrow(/Signal-valued style\.color/);
   });
 
   it("applies the full runtime's Signal-prop policy: binds become errors, pass-throughs stay", () => {
     const source = signal("value");
     // Custom elements receive a Signal they are not bound to, as in the full runtime.
-    const element = liteJsx("x-widget" as never, { config: source }, undefined) as { props: { config: unknown } };
+    const element = dev("x-widget", { config: source }) as { props: { config: unknown } };
     expect(element.props.config).toBe(source);
     expect(liteCreateElement("x-widget" as never, { value: source }).props).toMatchObject({ value: source });
     // The full runtime binds these on custom elements too, so Lite rejects them there.
-    expect(() => liteJsx("x-widget" as never, { title: source }, undefined)).toThrow(
-      /Signal-valued title props on <x-widget>/,
-    );
-    expect(() => liteJsx("x-widget" as never, { style: { color: source } }, undefined)).toThrow(
-      /Signal-valued style\.color on <x-widget>/,
-    );
-    expect(() => liteJsx("x-widget" as never, { bindValue: source }, undefined)).toThrow(/form bindings/);
+    expect(() => dev("x-widget", { title: source })).toThrow(/Signal-valued title props on <x-widget>/);
+    expect(() => dev("x-widget", { style: { color: source } })).toThrow(/Signal-valued style\.color on <x-widget>/);
+    expect(() => dev("x-widget", { bindValue: source })).toThrow(/form bindings/);
+  });
+
+  it("compiles this file's JSX to the validating jsxDEV", () => {
+    const source = signal("value");
+    // @ts-expect-error Lite rejects a Signal-valued host attribute in its types.
+    expect(() => <div title={source} />).toThrow(/Signal-valued title props/);
   });
 
   it("treats a binding prop set to undefined as absent and keeps it off the DOM", () => {
@@ -121,6 +127,7 @@ describe("lite JSX runtime", () => {
     expect(element.props).toEqual({ id: "a" });
     const classic = liteCreateElement("input", { bindValue: undefined, id: "b" });
     expect(classic.props).toEqual({ id: "b" });
+    expect(dev("input", { bindValue: undefined, id: "c" }).props).toEqual({ id: "c" });
   });
 
   it("does not inspect Fragment or component props, like the full runtime", () => {

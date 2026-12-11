@@ -12,22 +12,25 @@
     "gzip": 9344
   },
   "deep-collections": {
-    "gzip": 11840
+    "gzip": 11712
   },
   "index-full": {
-    "gzip": 14080
+    "gzip": 14144
   },
   "jsx-runtime": {
-    "gzip": 11136
+    "gzip": 10944
   },
   "jsx-dev-runtime": {
-    "gzip": 11776
+    "gzip": 11584
   },
   "full-jsx-child": {
-    "gzip": 11008
+    "gzip": 10816
   },
   "lite-jsx-child": {
-    "gzip": 5760
+    "gzip": 5440
+  },
+  "lite-jsx-dev-runtime": {
+    "gzip": 5952
   },
   "utils": {
     "gzip": 7040

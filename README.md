@@ -96,7 +96,8 @@ opt in to the Lite JSX Runtime instead:
 
 or set `jsxImportSource` to `react-fine-grained-signals/jsx/lite`. Lite supports
 ordinary React JSX plus Signal children; it does not support Signal-valued
-attributes, style bindings, `bindValue`, or `bindChecked`. React's JSX is used
+attributes, style bindings, `bindValue`, or `bindChecked`; Lite's runtime
+diagnostics for those run in development builds only. React's JSX is used
 when no custom `jsxImportSource` is configured; setting it to
 `react-fine-grained-signals/jsx` opts into Full Runtime. Lite can
 reduce a bundle only when Full is absent from the same eagerly loaded chunk;

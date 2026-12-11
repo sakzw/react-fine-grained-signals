@@ -96,6 +96,13 @@ import { jsx } from "DIST/jsx/lite/jsx-runtime.js";
 export default jsx("output", { children: signal("value") });`,
   },
   {
+    name: "lite-jsx-dev-runtime",
+    description:
+      "the development Lite JSX runtime, which adds the static misuse validation (no budget: it is not shipped to production)",
+    source: `import * as runtime from "DIST/jsx/lite/jsx-dev-runtime.js";
+export default runtime;`,
+  },
+  {
     name: "utils",
     description: "the control-flow components",
     source: `import { Show, Switch, Match, For, Index } from "DIST/utils.js";
@@ -135,8 +142,13 @@ const STATIC_VALIDATION_MARKERS = [
   "The full JSX runtime does not support Signal-valued",
   "signal props.",
 ];
-const LITE_BINDING_DIAGNOSTIC_MARKER =
-  "The lite JSX runtime supports Signal children only; form bindings require the default JSX runtime.";
+// The Lite static misuse checks (`src/runtime/lite-jsx-validate.ts`). Only the
+// Lite development entry ships them; the production Lite runtime must not.
+const LITE_STATIC_VALIDATION_MARKERS = [
+  "The lite JSX runtime supports Signal children only; form bindings require the default JSX runtime.",
+  "The lite JSX runtime does not support Signal-valued ",
+  "The lite JSX runtime does not support Signal-valued style.",
+];
 
 /** Code that must be absent from a bundle, proving the shake actually worked. */
 const absenceChecks = {
@@ -147,7 +159,7 @@ const absenceChecks = {
     ...FORM_BINDING_MARKERS,
     ...FULL_ATTRIBUTE_BINDING_MARKERS,
     ...STATIC_VALIDATION_MARKERS,
-    LITE_BINDING_DIAGNOSTIC_MARKER,
+    ...LITE_STATIC_VALIDATION_MARKERS,
   ],
   core: [
     DEEP_SIGNAL_MARKER,
@@ -156,14 +168,21 @@ const absenceChecks = {
     ...FORM_BINDING_MARKERS,
     ...FULL_ATTRIBUTE_BINDING_MARKERS,
     ...STATIC_VALIDATION_MARKERS,
-    LITE_BINDING_DIAGNOSTIC_MARKER,
+    ...LITE_STATIC_VALIDATION_MARKERS,
   ],
   "core+hooks": [DEEP_SIGNAL_MARKER, DEEP_COLLECTION_MARKER, WEAK_KEY_PROBE_MARKER],
   deep: [DEEP_COLLECTION_MARKER, WEAK_KEY_PROBE_MARKER],
   // The production JSX runtime ships no static misuse validation.
   "jsx-runtime": STATIC_VALIDATION_MARKERS,
   "full-jsx-child": STATIC_VALIDATION_MARKERS,
-  "lite-jsx-child": [...FORM_BINDING_MARKERS, ...FULL_ATTRIBUTE_BINDING_MARKERS, ...STATIC_VALIDATION_MARKERS],
+  "lite-jsx-child": [
+    ...FORM_BINDING_MARKERS,
+    ...FULL_ATTRIBUTE_BINDING_MARKERS,
+    ...STATIC_VALIDATION_MARKERS,
+    ...LITE_STATIC_VALIDATION_MARKERS,
+  ],
+  // The Lite development entry adds the Lite validator, not the Full runtime.
+  "lite-jsx-dev-runtime": [...FORM_BINDING_MARKERS, ...FULL_ATTRIBUTE_BINDING_MARKERS, ...STATIC_VALIDATION_MARKERS],
 };
 
 // Positive controls. Without these an absence check would keep passing after a
@@ -177,7 +196,9 @@ const presenceChecks = {
   "full-jsx-child": [SIGNAL_CHILD_RUNTIME_MARKER, ...FORM_BINDING_MARKERS, ...FULL_ATTRIBUTE_BINDING_MARKERS],
   // The validator must not silently vanish from the development entry.
   "jsx-dev-runtime": [...FORM_BINDING_MARKERS, ...FULL_ATTRIBUTE_BINDING_MARKERS, ...STATIC_VALIDATION_MARKERS],
-  "lite-jsx-child": [SIGNAL_CHILD_RUNTIME_MARKER, LITE_BINDING_DIAGNOSTIC_MARKER],
+  "lite-jsx-child": [SIGNAL_CHILD_RUNTIME_MARKER],
+  // The Lite validator must not silently vanish from the development entry.
+  "lite-jsx-dev-runtime": [SIGNAL_CHILD_RUNTIME_MARKER, ...LITE_STATIC_VALIDATION_MARKERS],
 };
 
 const external = ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime"];

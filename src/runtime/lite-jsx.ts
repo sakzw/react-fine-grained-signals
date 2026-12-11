@@ -1,41 +1,24 @@
 import type * as React from "react";
-import { isSignal } from "../core/index.js";
 import {
   createClassicElement,
   createJsxPropsTransform,
-  findSignalStyleEntry,
   hasBindingPropKey,
-  hasDefinedProp,
   normalizeChildrenProp,
-  passesSignalThrough,
   type HostProps,
 } from "./jsx-shared.js";
 
 /**
- * The lite runtime renders Signal children only. Wherever the full runtime
- * would bind a Signal prop it throws instead; wherever the full runtime passes
- * a Signal through (custom elements, see `passesSignalThrough`) it does too.
+ * The lite runtime renders Signal children only and binds nothing. Its static
+ * misuse checks (`bindValue`/`bindChecked`, a Signal on a prop that is not
+ * passed through, a Signal inside `style`) live in `lite-jsx-validate.ts` and
+ * run from the development entry only. Without them, production does this:
+ * `bindValue`/`bindChecked` never reach React or the DOM (the binding is
+ * dropped and nothing subscribes), and any other Signal-valued prop or style
+ * entry reaches React as the Signal object, which stringifies or is ignored
+ * there. Nothing subscribes to it, nothing is written to it, and nothing loops.
  */
-function transformLiteHostProps(tagName: string, props: HostProps): HostProps {
-  if (hasDefinedProp(props, "bindValue") || hasDefinedProp(props, "bindChecked")) {
-    throw new TypeError(
-      "The lite JSX runtime supports Signal children only; form bindings require the default JSX runtime.",
-    );
-  }
-  for (const [name, value] of Object.entries(props)) {
-    if (isSignal(value) && !passesSignalThrough(name, tagName)) {
-      throw new TypeError(
-        `The lite JSX runtime does not support Signal-valued ${name} props on <${tagName}>; use a Signal child or the default JSX runtime.`,
-      );
-    }
-  }
-  const signalStyleEntry = findSignalStyleEntry(props.style);
-  if (signalStyleEntry !== undefined) {
-    throw new TypeError(
-      `The lite JSX runtime does not support Signal-valued style.${signalStyleEntry[0]} on <${tagName}>; use the default JSX runtime.`,
-    );
-  }
-  // A binding prop left `undefined` is absent, but must not reach the DOM.
+function transformLiteHostProps(_tagName: string, props: HostProps): HostProps {
+  // A binding prop, defined or `undefined`, must not reach the DOM.
   if (hasBindingPropKey(props)) {
     const rest = { ...props };
     delete rest.bindValue;
@@ -47,6 +30,7 @@ function transformLiteHostProps(tagName: string, props: HostProps): HostProps {
 
 export const transformLiteJsxProps = createJsxPropsTransform(transformLiteHostProps);
 
+/** The classic `createElement` cannot tell development from production, so it does not validate. */
 export function createLiteSignalAwareElement(
   type: React.ElementType,
   config?: HostProps | null,
