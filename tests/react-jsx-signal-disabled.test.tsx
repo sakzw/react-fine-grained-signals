@@ -209,4 +209,32 @@ describe("Signal disabled on controls React gates", () => {
     expect(fieldset.disabled).toBe(false);
     expect(ownerRenders).toBe(1);
   });
+
+  it("sets the property of a custom element that has one, as React does", () => {
+    class Toggle extends HTMLElement {
+      // A property that does not reflect to the attribute.
+      disabled = false;
+    }
+    customElements.define("x-signal-toggle", Toggle);
+    const disabled = signal(true);
+    const hidden = signal(false);
+    const { container } = render(jsx("x-signal-toggle" as never, { disabled, hidden, title: "t" }));
+    const element = container.querySelector("x-signal-toggle") as Toggle;
+    expect(element.disabled).toBe(true);
+    expect(element.hasAttribute("disabled")).toBe(false);
+    expect(element.hidden).toBe(false);
+    act(() => {
+      disabled.value = false;
+      hidden.value = true;
+    });
+    expect(element.disabled).toBe(false);
+    expect(element.hidden).toBe(true);
+    // One without the property gets the boolean attribute.
+    const plain = render(jsx("x-signal-plain" as never, { disabled })).container.querySelector("x-signal-plain")!;
+    expect(plain.hasAttribute("disabled")).toBe(false);
+    act(() => {
+      disabled.value = true;
+    });
+    expect(plain.getAttribute("disabled")).toBe("");
+  });
 });

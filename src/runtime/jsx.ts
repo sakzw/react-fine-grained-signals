@@ -226,6 +226,11 @@ function createBindingSubscription<T>(source: ReadonlySignal<T>, apply: (value: 
 
 function setDomProp(node: Element, name: string, value: unknown): void {
   if (name === "hidden" || name === "disabled") {
+    // On a custom element React sets a property the element has, as is.
+    if (node.localName.includes("-") && name in node) {
+      (node as unknown as Record<string, unknown>)[name] = value;
+      return;
+    }
     // React DOM's rule for boolean attributes: a truthy value (not a function
     // or symbol) is present with an empty value, anything else is removed. The
     // `hidden` content attribute also accepts the keyword `"until-found"`
