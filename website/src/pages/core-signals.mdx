@@ -104,6 +104,12 @@ A `compute` that returns a new object or array on every run drops the write
 whenever it runs again, so return a primitive or a reused object. In a
 component, use `useLinkedSignal`.
 
+The comparison happens when the signal is read, against the value at the
+previous read. A source that changes and changes back between two reads, for
+example inside `batch`, keeps the write; once a read has dropped a write, it
+does not come back. A bound element or a rendering component reads after every
+change, so on screen the write is dropped as soon as the source changes.
+
 ## effect
 
 ```ts

@@ -66,6 +66,39 @@ describe("linkedSignal", () => {
     expect(selected.value).toBe("admin");
   });
 
+  it("compares at reads: a change undone before the next read keeps the write, one a read saw drops it", () => {
+    const source = signal("a");
+    const linked = linkedSignal(() => source.value);
+    expect(linked.value).toBe("a");
+    linked.value = "x";
+
+    batch(() => {
+      source.value = "b";
+      source.value = "a";
+    });
+    expect(linked.value).toBe("x");
+
+    source.value = "b";
+    expect(linked.value).toBe("b");
+    source.value = "a";
+    expect(linked.value).toBe("a");
+  });
+
+  it("drops a write once an effect has read the change, even if the source then returns", () => {
+    const source = signal("a");
+    const linked = linkedSignal(() => source.value);
+    const seen: string[] = [];
+    const dispose = effect(() => {
+      seen.push(linked.value);
+    });
+    linked.value = "x";
+    source.value = "b";
+    source.value = "a";
+    expect(linked.value).toBe("a");
+    expect(seen).toEqual(["a", "x", "b", "a"]);
+    dispose();
+  });
+
   it("drops a write when the source changes inside the batch that made it", () => {
     const role = signal("editor");
     const selected = linkedSignal(() => role.value);

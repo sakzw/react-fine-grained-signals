@@ -95,16 +95,21 @@ export function computed<T>(source: (() => T) | WritableComputedOptions<T>): Rea
 
 /**
  * Creates a writable signal whose value is computed from `compute` until it is
- * written. A written value is kept until the computed value changes (by
- * `Object.is`); the signal then shows the computed value again.
+ * written. The comparison happens when the signal is read: if `compute`'s
+ * value differs (by `Object.is`) from its value at the previous read, a
+ * written value is dropped and the signal shows the computed value again. A
+ * source that changes and changes back between two reads, for example inside
+ * `batch`, keeps the write.
  */
 export function linkedSignal<T>(compute: () => T): Signal<T> {
   const source = computed(compute);
   const written = signal<{ readonly value: T; readonly epoch: number } | undefined>(undefined);
-  // `epoch` counts the source values this signal has seen. A write belongs to
-  // the epoch it was made in, so a source that changes and comes back to an
-  // earlier value does not bring back a write the change discarded. These
-  // are plain variables: a getter must not write signals.
+  // `epoch` counts the distinct source values reads of this signal have seen;
+  // it advances only when a read finds a new one. A write belongs to the
+  // epoch it was made in, so once a read has dropped it, a later read of an
+  // earlier source value does not bring it back. A change that is undone
+  // before the next read is never seen, and the write stays. These are plain
+  // variables: a getter must not write signals.
   let seen: T | undefined;
   let epoch = 0;
   const linked = computed({

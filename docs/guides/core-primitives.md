@@ -93,6 +93,7 @@ console.log(selected.value); // "viewer": the source changed, so the write is go
 
 - `compute` is tracked like a computed getter. A write is dropped when its result changes by `Object.is`, not when any signal it read changes, so `() => user.value?.role ?? "editor"` keeps the user's choice while `user` changes without changing that result.
 - A `compute` that returns a new object or array on every run drops the write whenever it runs again. Return a primitive, or an object that is reused while its inputs are unchanged.
+- The comparison happens when the signal is read, against the value at the previous read. A source that changes and changes back between two reads, for example inside `batch`, keeps the write. Once a read has dropped a write, the write does not come back, even when the source returns to its earlier value. A bound element or a component that renders the signal reads it after every change, so on screen the write is dropped as soon as the source changes.
 - A write that equals the shown value notifies nothing, as for any signal.
 - A write made before the source changed is dropped even if the source later returns to the value it had then. If the source changes and changes back before anything reads the signal, the signal never sees the change and the write stays.
 - When `compute` throws, reads rethrow the error, as for a computed. A write does not throw; it is dropped when the source recovers with a new value.
