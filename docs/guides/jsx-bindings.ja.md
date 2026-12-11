@@ -116,6 +116,8 @@ export function Field() {
 
 `title` または `id` のbindingに `null` / `undefined` を書き込むと、React DOMと同じように属性が削除されます。
 
+自身にマウス系のハンドラー(`onClick`、`onDoubleClick`、`onMouseDown`、`onMouseUp`、`onMouseMove`、それぞれのcapture版、`onMouseEnter`)を持つ `button`、`input`、`select`、`textarea` へのsignalの `disabled` だけは、DOMへ直接書き込みません。React DOMは、最後に描画した `disabled` が真の間、これらのハンドラーを呼びません。そのため、この要素は小さなコンポーネントを通して描画され、signalが変わるとその要素だけが再レンダーされます。ownerは再レンダーされません。更新はReactを通るので、DOMが変わるのは書き込みの最中ではなくReactのcommit時(書き込みの次のmicrotask)です。失敗する `computed` のエラーは最も近いError Boundaryに届きます。描画ごとに最後のハンドラーを付け外ししたり、signalの `disabled` と通常の値を切り替えたりすると、要素は作り直されます。`onSubmit` を持つformの中の送信ボタンのように、そうしたハンドラーがない要素では、他のpropと同じくbindingがDOMへ直接書き込みます。
+
 ## style
 
 CSS propertyへbindingした数値は、Reactもunitless扱いするHTMLのproperty(`opacity`、`zIndex`、`flexGrow` など)を除き、`px` suffixを付けて書き込まれます。runtimeを小さく保つため、SVG固有のunitless property(`fillOpacity`、`strokeWidth` など)は一覧に入れていません。文字列(`"0.5"`)でbindingしてください。数値のままだと`px`が付き、ブラウザに無視されます。`--` で始まるkeyは `setProperty` を通じてCSS custom propertyとして書き込まれます。前回のstyle objectにはあり今回にはないkeyは、値を残さずclearされます。要素がレンダーされたときの値からReactが書き込んだkeyを、bindingが付く前にsignalが落とした場合(例えば `<Activity>` やSuspense境界が要素を隠している間)も同様です。

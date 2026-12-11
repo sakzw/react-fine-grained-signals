@@ -17,7 +17,9 @@ import {
   type DirectSignalPropName,
   type HostProps,
 } from "./jsx-shared.js";
+import { createElement } from "react";
 import type * as React from "react";
+import { useSignalValue } from "../react/hooks.js";
 
 /**
  * The concrete strategy a direct binding is mounted with. Resolved once, in
@@ -1712,6 +1714,8 @@ function findHostBindings(props: HostProps, tagName: string): Binding[] {
       continue;
     }
     if (isReactiveHostProp(name, value)) {
+      // React itself must see this one change (see `resolveFullElementType`).
+      if (name === "disabled" && needsReactDisabled(tagName, props)) continue;
       const kind = resolveBindingKind(tagName, name, inputType);
       bindings.push([name, value, kind, readInitialValue(value, kind)]);
       continue;
@@ -1810,6 +1814,71 @@ function transformFullHostProps(type: string, input: HostProps): HostProps {
 export const transformJsxProps = createJsxPropsTransform(transformFullHostProps);
 
 /**
+ * The tags and their own handlers React DOM drops while the fiber's
+ * `props.disabled` is truthy (`getListener` in react-dom). React reads the
+ * prop it last rendered, not the DOM, so a direct binding that only writes
+ * `node.disabled` would leave these handlers dropped after the Signal turns
+ * `false`. Handlers on other elements, ancestors included, are not gated.
+ */
+const reactDisabledGateTags = new Set(["button", "input", "select", "textarea"]);
+const reactDisabledGatedHandlers = [
+  "onClick",
+  "onClickCapture",
+  "onDoubleClick",
+  "onDoubleClickCapture",
+  "onMouseDown",
+  "onMouseDownCapture",
+  "onMouseMove",
+  "onMouseMoveCapture",
+  "onMouseUp",
+  "onMouseUpCapture",
+  "onMouseEnter",
+];
+
+/**
+ * Whether a Signal `disabled` on `tag` has to reach React as a rendered prop:
+ * only when the element carries a handler React would drop. Without one, the
+ * direct binding keeps writing the DOM, with no re-render and no delay.
+ */
+function needsReactDisabled(tag: string, props: HostProps): boolean {
+  return reactDisabledGateTags.has(tag) && reactDisabledGatedHandlers.some((name) => hasDefinedProp(props, name));
+}
+
+const signalDisabledHosts = new Map<string, React.FunctionComponent<HostProps>>();
+
+/**
+ * Renders one of `reactDisabledGateTags` with its Signal `disabled` read
+ * through `useSignalValue`, so React's own `props.disabled` follows the Signal.
+ * Only this component and its host re-render; the children are the same
+ * elements, so React skips them. Server rendering and hydration read the
+ * current value through the same store, as `SignalValue` does for a child.
+ */
+function getSignalDisabledHost(tag: string): React.FunctionComponent<HostProps> {
+  let host = signalDisabledHosts.get(tag);
+  if (host === undefined) {
+    const SignalDisabledHost = (props: HostProps) =>
+      createElement(tag, { ...props, disabled: useSignalValue(props.disabled as ReadonlySignal<unknown>) });
+    SignalDisabledHost.displayName = `SignalDisabled(${tag})`;
+    host = SignalDisabledHost;
+    signalDisabledHosts.set(tag, host);
+  }
+  return host;
+}
+
+/**
+ * The element type for transformed props: a Signal `disabled` that
+ * `needsReactDisabled` left unbound in `findHostBindings` makes the host
+ * `getSignalDisabledHost(tag)`; anything else keeps its type. The swap changes
+ * the element's type, so a render that starts or stops meeting that condition
+ * (a Signal versus a plain `disabled`, or adding or removing the last gated
+ * handler) remounts the element.
+ */
+export function resolveFullElementType(type: React.ElementType, props: unknown): React.ElementType {
+  if (typeof type !== "string" || !isSignal((props as HostProps).disabled)) return type;
+  return needsReactDisabled(type, props as HostProps) ? getSignalDisabledHost(type) : type;
+}
+
+/**
  * The classic-runtime `createElement` that the automatic runtime falls back to
  * for `<div {...props} key="k" />` — TypeScript, Babel and Oxc all import it
  * from the `jsxImportSource` module (the `/jsx` entry). It applies the same host-prop
@@ -1821,7 +1890,7 @@ export function createSignalAwareElement(
   config?: Record<string, unknown> | null,
   ...children: unknown[]
 ): React.ReactElement {
-  return createClassicElement(transformFullHostProps, type, config, children);
+  return createClassicElement(transformFullHostProps, type, config, children, resolveFullElementType);
 }
 
 type Signalable<T> = T | (ReadonlySignal<T> & NotDeepSignal);

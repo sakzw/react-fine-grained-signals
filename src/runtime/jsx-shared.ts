@@ -88,11 +88,28 @@ export function createJsxPropsTransform(
   };
 }
 
+/**
+ * The element type React receives for already-transformed props. The full
+ * runtime swaps a few host tags for a component (see `resolveFullElementType`);
+ * without a resolver, the type passes through.
+ */
+export type JsxTypeResolver = (type: React.ElementType, props: unknown) => React.ElementType;
+
 type JsxFactory = (type: React.ElementType, props: unknown, key?: React.Key) => React.ReactElement;
 
-export function createJsxFactory<F extends JsxFactory>(factory: F, transform: JsxPropsTransform): F {
-  return ((type: React.ElementType, props: unknown, key?: React.Key) =>
-    factory(type, transform(type, props), key)) as F;
+export function createJsxFactory<F extends JsxFactory>(
+  factory: F,
+  transform: JsxPropsTransform,
+  resolveType?: JsxTypeResolver,
+): F {
+  if (resolveType === undefined) {
+    return ((type: React.ElementType, props: unknown, key?: React.Key) =>
+      factory(type, transform(type, props), key)) as F;
+  }
+  return ((type: React.ElementType, props: unknown, key?: React.Key) => {
+    const next = transform(type, props);
+    return factory(resolveType(type, next), next, key);
+  }) as F;
 }
 
 /**
@@ -105,6 +122,7 @@ export function createClassicElement(
   type: React.ElementType,
   config: HostProps | null | undefined,
   children: readonly unknown[],
+  resolveType?: JsxTypeResolver,
 ): React.ReactElement {
   if (typeof type !== "string" && type !== Fragment) {
     return createElement(type, config, ...(children as React.ReactNode[]));
@@ -117,6 +135,7 @@ export function createClassicElement(
       : children.length === 0
         ? normalizeChildrenProp(config)
         : config;
-  if (children.length === 0) return createElement(type, props);
-  return createElement(type, props, ...children.map((child) => normalizeChild(child)));
+  const elementType = resolveType === undefined ? type : resolveType(type, props);
+  if (children.length === 0) return createElement(elementType, props);
+  return createElement(elementType, props, ...children.map((child) => normalizeChild(child)));
 }
