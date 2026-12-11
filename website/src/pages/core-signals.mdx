@@ -150,7 +150,8 @@ another installed copy of this package.
 isSignal(value: unknown): value is ReadonlySignal<unknown>
 ```
 
-Reports whether a value came from `signal`, `computed`, or `deepSignal`.
+Reports whether a value came from `signal`, `computed`, `linkedSignal`, `deepSignal`,
+or `deepCollectionSignal`.
 Install a single copy of the package: a signal created by a second loaded copy
 throws.
 

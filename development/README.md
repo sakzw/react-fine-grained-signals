@@ -10,6 +10,10 @@ Engineering records for contributors and maintainers. These documents may descri
 - [Transform toolchain alternatives](design/transform-toolchain-alternatives.md) ([日本語](design/transform-toolchain-alternatives.ja.md))
 - [`useSignalTracking()` boundary design](design/use-signals-boundary-design.md) ([日本語](design/use-signals-boundary-design.ja.md))
 
+## v0.5.0
+
+- [Roadmap (日本語)](v0.5.0/README.ja.md)
+
 ## v0.4.1
 
 - [Roadmap (日本語)](v0.4.1/README.ja.md)

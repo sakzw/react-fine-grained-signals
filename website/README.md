@@ -71,8 +71,8 @@ To build the site against a published release instead, switch both packages
 to registry versions — no other file changes:
 
 ```sh
-pnpm add react-fine-grained-signals@^0.4.1
-pnpm add -D unplugin-react-fine-grained-signals@^0.4.1
+pnpm add react-fine-grained-signals@^0.5.0
+pnpm add -D unplugin-react-fine-grained-signals@^0.5.0
 rm -rf vendor
 ```
 

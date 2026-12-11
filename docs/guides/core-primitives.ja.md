@@ -198,7 +198,7 @@ deep proxyを含む値(`items.map(...)`、`{ ...item }`など。どちらのsign
 isSignal(value: unknown): value is ReadonlySignal<unknown>
 ```
 
-値が `signal`、`computed`、`deepSignal`、`deepCollectionSignal` のいずれかに由来するかを返します。deep signalも `ReadonlySignal<unknown>` に代入できるため、この型ガードに含まれます。unionを絞り込むと、deep signalは自身の型（`DeepSignal<T>`など）のまま残ります。カスタムJSXランタイムと制御フローコンポーネントはこの判定で分岐するため、偽陰性はエラーにならず、リアクティブなバインディングが通常のpropに劣化するという形で現れます。
+値が `signal`、`computed`、`linkedSignal`、`deepSignal`、`deepCollectionSignal` のいずれかに由来するかを返します。deep signalも `ReadonlySignal<unknown>` に代入できるため、この型ガードに含まれます。unionを絞り込むと、deep signalは自身の型（`DeepSignal<T>`など）のまま残ります。カスタムJSXランタイムと制御フローコンポーネントはこの判定で分岐するため、偽陰性はエラーにならず、リアクティブなバインディングが通常のpropに劣化するという形で現れます。
 
 ### packageのcopyは1つだけにする
 

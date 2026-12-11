@@ -1,6 +1,6 @@
 {
   "name": "unplugin-react-fine-grained-signals",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Universal managed signal tracking transform for React.",
   "keywords": [
     "alien-signals",
